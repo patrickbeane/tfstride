@@ -114,6 +114,36 @@ class _IamManager:
     roles: tuple[str, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _IamResourceFacts:
+    """Facts about one IAM resource that depend on neither a workload nor a bucket."""
+
+    resource: NormalizedResource
+    bindings: tuple[dict[str, Any], ...]
+    management_mode: _ManagementMode
+    roles: tuple[str, ...]
+    has_unresolved_role: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _ScopedIamResource:
+    facts: _IamResourceFacts
+    scope_type: _ScopeType | None
+    scope: str | None
+    scope_uncertainty: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _TargetIamView:
+    """IAM facts about one bucket target that do not depend on any workload."""
+
+    target: _BucketTarget
+    scoped_resources: tuple[_ScopedIamResource, ...]
+    ambiguous_scopes: frozenset[tuple[_ScopeType, str]]
+    ambiguous_roles: frozenset[tuple[_ScopeType, str, str]]
+    manager_uncertainties: tuple[str, ...]
+
+
 class ModelCloudRunGcsBucketTopologyDestructionPathsStage:
     """Project deterministic Cloud Run authority to delete exact GCS buckets."""
 
@@ -130,13 +160,13 @@ class ModelCloudRunGcsBucketTopologyDestructionPathsStage:
         workloads = tuple(resource for resource in resources if resource.resource_type in GCP_CLOUD_RUN_RESOURCE_TYPES)
         grant_context = GcsGrantConstraintContext.build(resources) if targets and workloads else None
         custom_roles = grant_context.custom_roles if grant_context is not None else None
+        # Selected once: everything in a view depends on the bucket and IAM resources, not the workload.
+        views = _target_iam_views(targets, iam_resources, context, custom_roles) if custom_roles is not None else ()
 
         for workload in workloads:
             paths, uncertainties = _cloud_run_gcs_bucket_topology_destruction_paths(
                 workload,
-                targets,
-                iam_resources,
-                context,
+                views,
                 custom_roles,
                 project_organizations,
                 grant_context,
@@ -169,9 +199,7 @@ def current_cloud_run_gcs_bucket_topology_destruction_paths(
         grant_context = GcsGrantConstraintContext.build(resources)
     paths, _uncertainties = _cloud_run_gcs_bucket_topology_destruction_paths(
         workload,
-        (target,),
-        _iam_resources(resources),
-        context,
+        _target_iam_views((target,), _iam_resources(resources), context, grant_context.custom_roles),
         grant_context.custom_roles,
         _project_organizations(resources),
         grant_context,
@@ -181,9 +209,7 @@ def current_cloud_run_gcs_bucket_topology_destruction_paths(
 
 def _cloud_run_gcs_bucket_topology_destruction_paths(
     workload: NormalizedResource,
-    targets: Sequence[_BucketTarget],
-    iam_resources: Sequence[NormalizedResource],
-    context: GcpDecorationContext,
+    views: Sequence[_TargetIamView],
     custom_roles: GcpCustomRoleIndex | None,
     project_organizations: Mapping[str, str],
     grant_context: GcsGrantConstraintContext | None,
@@ -196,7 +222,7 @@ def _cloud_run_gcs_bucket_topology_destruction_paths(
         service_account_member,
     ):
         return [], [f"{workload.address}: Cloud Run service account is unresolved for GCS bucket-deletion modeling"]
-    if not targets:
+    if not views:
         return [], []
     assert service_account_email is not None
     assert service_account_member is not None
@@ -206,26 +232,20 @@ def _cloud_run_gcs_bucket_topology_destruction_paths(
     paths: list[GcpCloudRunGcsBucketTopologyDestructionPath] = []
     uncertainties: list[str] = []
     seen: set[tuple[str, str, str, str, str]] = set()
-    for target in targets:
-        ambiguous_scopes, ambiguous_roles, manager_uncertainties = _iam_manager_ambiguities(
-            target,
-            iam_resources,
-            context,
-            custom_roles,
-        )
+    for view in views:
+        target = view.target
+        ambiguous_scopes = view.ambiguous_scopes
+        ambiguous_roles = view.ambiguous_roles
         uncertainties.extend(
-            f"{workload.address}: {message} for {target.resource.address}" for message in manager_uncertainties
+            f"{workload.address}: {message} for {target.resource.address}" for message in view.manager_uncertainties
         )
 
-        for iam_resource in iam_resources:
-            scope_type, scope, scope_uncertainty = _iam_scope(
-                iam_resource,
-                target,
-                context,
-            )
+        for scoped in view.scoped_resources:
+            iam_resource = scoped.facts.resource
+            scope_type, scope, scope_uncertainty = scoped.scope_type, scoped.scope, scoped.scope_uncertainty
             if scope_type is None or scope is None:
                 if scope_uncertainty is not None and _iam_resource_may_affect_member(
-                    iam_resource,
+                    scoped.facts,
                     service_account_member,
                 ):
                     uncertainties.append(
@@ -245,7 +265,7 @@ def _cloud_run_gcs_bucket_topology_destruction_paths(
                 )
                 continue
 
-            for binding in iam_bindings(iam_resource):
+            for binding in scoped.facts.bindings:
                 source = _known_string(binding.get("source")) or iam_resource.address
                 if binding.get("role_state") == "unknown" or binding.get("members_state") == "unknown":
                     uncertainties.append(f"{workload.address}: {source} GCS IAM role or members are unresolved")
@@ -369,9 +389,7 @@ def _bucket_target(bucket: NormalizedResource) -> _BucketTarget | None:
 
 def _iam_manager_ambiguities(
     target: _BucketTarget,
-    iam_resources: Sequence[NormalizedResource],
-    context: GcpDecorationContext,
-    custom_roles: GcpCustomRoleIndex,
+    scoped_resources: Sequence[_ScopedIamResource],
 ) -> tuple[
     set[tuple[_ScopeType, str]],
     set[tuple[_ScopeType, str, str]],
@@ -379,19 +397,15 @@ def _iam_manager_ambiguities(
 ]:
     managers: list[_IamManager] = []
     unresolved_managers: list[_IamManager] = []
-    for iam_resource in iam_resources:
+    for scoped in scoped_resources:
+        iam_resource = scoped.facts.resource
         # The shared constraint evaluator reconciles inherited managers, retaining
         # distinct conditions rather than collapsing every binding of one role.
         if iam_resource.resource_type in (GCP_PROJECT_IAM_RESOURCE_TYPES | GCP_ORG_FOLDER_IAM_RESOURCE_TYPES):
             continue
-        scope_type, scope, scope_uncertainty = _iam_scope(
-            iam_resource,
-            target,
-            context,
-        )
-        management_mode = _management_mode(iam_resource)
-        bindings = iam_bindings(iam_resource)
-        roles = _manager_role_keys(bindings, custom_roles)
+        scope_type, scope, scope_uncertainty = scoped.scope_type, scoped.scope, scoped.scope_uncertainty
+        management_mode = scoped.facts.management_mode
+        roles = scoped.facts.roles
         if scope_type is None or scope is None:
             potential_scope = _potential_unresolved_manager_scope(
                 iam_resource,
@@ -418,7 +432,7 @@ def _iam_manager_ambiguities(
                 roles,
             )
         )
-        if management_mode != "additive_member" and _manager_has_unresolved_role(bindings):
+        if management_mode != "additive_member" and scoped.facts.has_unresolved_role:
             unresolved_managers.append(
                 _IamManager(
                     iam_resource.address,
@@ -858,14 +872,13 @@ def _manager_has_unresolved_role(bindings: Sequence[Mapping[str, Any]]) -> bool:
 
 
 def _iam_resource_may_affect_member(
-    resource: NormalizedResource,
+    facts: _IamResourceFacts,
     member: str,
 ) -> bool:
-    if _management_mode(resource) != "additive_member":
+    if facts.management_mode != "additive_member":
         return True
     return any(
-        binding.get("members_state") == "unknown" or member in binding_members(binding)
-        for binding in iam_bindings(resource)
+        binding.get("members_state") == "unknown" or member in binding_members(binding) for binding in facts.bindings
     )
 
 
@@ -875,6 +888,46 @@ def _management_mode(resource: NormalizedResource) -> _ManagementMode:
     if resource.resource_type.endswith("_iam_binding"):
         return "authoritative_role_binding"
     return "additive_member"
+
+
+def _iam_resource_facts(
+    resource: NormalizedResource,
+    custom_roles: GcpCustomRoleIndex,
+) -> _IamResourceFacts:
+    bindings = tuple(iam_bindings(resource))
+    return _IamResourceFacts(
+        resource=resource,
+        bindings=bindings,
+        management_mode=_management_mode(resource),
+        roles=_manager_role_keys(bindings, custom_roles),
+        has_unresolved_role=_manager_has_unresolved_role(bindings),
+    )
+
+
+def _target_iam_views(
+    targets: Sequence[_BucketTarget],
+    iam_resources: Sequence[NormalizedResource],
+    context: GcpDecorationContext,
+    custom_roles: GcpCustomRoleIndex,
+) -> tuple[_TargetIamView, ...]:
+    """Evaluate every IAM resource against every target once, for reuse across workloads."""
+    resource_facts = tuple(_iam_resource_facts(resource, custom_roles) for resource in iam_resources)
+    views: list[_TargetIamView] = []
+    for target in targets:
+        scoped_resources = tuple(
+            _ScopedIamResource(facts, *_iam_scope(facts.resource, target, context)) for facts in resource_facts
+        )
+        ambiguous_scopes, ambiguous_roles, manager_uncertainties = _iam_manager_ambiguities(target, scoped_resources)
+        views.append(
+            _TargetIamView(
+                target=target,
+                scoped_resources=scoped_resources,
+                ambiguous_scopes=frozenset(ambiguous_scopes),
+                ambiguous_roles=frozenset(ambiguous_roles),
+                manager_uncertainties=tuple(manager_uncertainties),
+            )
+        )
+    return tuple(views)
 
 
 def _iam_resources(

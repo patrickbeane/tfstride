@@ -9,10 +9,12 @@ may reduce the construction counts without changing the recorded outputs.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import sys
 import unittest
 from typing import Any
+from unittest.mock import patch
 
 from tests.helpers.gcp_gcs_evaluation import analyze_with_counts, plan_file, plan_payload
 from tests.helpers.gcp_gcs_plan import (
@@ -48,6 +50,14 @@ _RECORD_KEYS = (
     "permission_constraints",
     "resource_scope",
 )
+
+
+def _iam_scope_of(module: str) -> Any:
+    return importlib.import_module(module)._iam_scope
+
+
+def _iam_bindings_of(module: str) -> Any:
+    return importlib.import_module(module).iam_bindings
 
 
 def _record(value: dict[str, Any]) -> dict[str, Any]:
@@ -171,6 +181,26 @@ class GcpGcsEvaluationCharacterizationTests(unittest.TestCase):
                 self.assertLessEqual(
                     counts["grant_source_scans"], counts["gcs_context_builds"] * buckets * len(resources)
                 )
+
+    def test_topology_decoration_evaluates_scopes_once_per_bucket_and_iam_resource(self) -> None:
+        # Decoration shares per-bucket IAM facts across workloads. Rule-time revalidation of individual
+        # paths is a separate cost that does not occur for bucket-local grants, so it cannot muddy this bound.
+        topology = "tfstride.providers.gcp.resource_decoration.cloud_run_gcs_bucket_topology_destruction_paths"
+        for workloads in (4, 12, 24):
+            resources = build_benchmark_resources(workloads, "gcs")
+            buckets = sum(1 for resource in resources if resource.resource_type == "google_storage_bucket")
+            iam_resources = sum(1 for resource in resources if resource.resource_type.endswith("_iam_member"))
+            with (
+                self.subTest(workloads=workloads, buckets=buckets),
+                plan_file(resources) as path,
+                patch(f"{topology}._iam_scope", wraps=_iam_scope_of(topology)) as scope,
+                patch(f"{topology}.iam_bindings", wraps=_iam_bindings_of(topology)) as bindings,
+            ):
+                result = TfStride().analyze_plan(path)
+
+                self.assertTrue(result.findings)
+                self.assertLessEqual(scope.call_count, buckets * iam_resources)
+                self.assertLessEqual(bindings.call_count, iam_resources)
 
     def test_bucket_free_analysis_makes_no_grant_queries(self) -> None:
         with plan_file(build_benchmark_resources(4, "pubsub")) as path:
