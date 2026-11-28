@@ -182,16 +182,23 @@ class GcpGcsEvaluationCharacterizationTests(unittest.TestCase):
                     counts["grant_source_scans"], counts["gcs_context_builds"] * buckets * len(resources)
                 )
 
-    def test_topology_decoration_evaluates_scopes_once_per_bucket_and_iam_resource(self) -> None:
-        # Decoration shares per-bucket IAM facts across workloads. Rule-time revalidation of individual
-        # paths is a separate cost that does not occur for bucket-local grants, so it cannot muddy this bound.
+    def test_topology_scope_evaluation_is_bounded_by_buckets_and_iam_resources_not_workloads(self) -> None:
+        # Decoration and rule-time revalidation each share per-bucket IAM facts across workloads, so each
+        # evaluates every (bucket, IAM resource) pair at most once, however many workloads or paths exist.
         topology = "tfstride.providers.gcp.resource_decoration.cloud_run_gcs_bucket_topology_destruction_paths"
-        for workloads in (4, 12, 24):
-            resources = build_benchmark_resources(workloads, "gcs")
+        iam_suffixes = ("_iam_member", "_iam_binding", "_iam_policy")
+        cases = (
+            ("bucket IAM", build_benchmark_resources(4, "gcs"), 1),
+            ("bucket IAM", build_benchmark_resources(24, "gcs"), 1),
+            ("project IAM", build_gcs_candidate_resources(4, 6), 2),
+            ("project IAM", build_gcs_candidate_resources(24, 6), 2),
+        )
+        for name, resources, evaluations in cases:
             buckets = sum(1 for resource in resources if resource.resource_type == "google_storage_bucket")
-            iam_resources = sum(1 for resource in resources if resource.resource_type.endswith("_iam_member"))
+            iam_resources = sum(1 for resource in resources if resource.resource_type.endswith(iam_suffixes))
+            workloads = sum(1 for resource in resources if resource.resource_type == "google_cloud_run_v2_service")
             with (
-                self.subTest(workloads=workloads, buckets=buckets),
+                self.subTest(case=name, workloads=workloads, buckets=buckets),
                 plan_file(resources) as path,
                 patch(f"{topology}._iam_scope", wraps=_iam_scope_of(topology)) as scope,
                 patch(f"{topology}.iam_bindings", wraps=_iam_bindings_of(topology)) as bindings,
@@ -199,8 +206,8 @@ class GcpGcsEvaluationCharacterizationTests(unittest.TestCase):
                 result = TfStride().analyze_plan(path)
 
                 self.assertTrue(result.findings)
-                self.assertLessEqual(scope.call_count, buckets * iam_resources)
-                self.assertLessEqual(bindings.call_count, iam_resources)
+                self.assertLessEqual(scope.call_count, evaluations * buckets * iam_resources)
+                self.assertLessEqual(bindings.call_count, evaluations * iam_resources)
 
     def test_bucket_free_analysis_makes_no_grant_queries(self) -> None:
         with plan_file(build_benchmark_resources(4, "pubsub")) as path:

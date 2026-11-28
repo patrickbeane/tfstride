@@ -177,6 +177,62 @@ class ModelCloudRunGcsBucketTopologyDestructionPathsStage:
             facts.extend_cloud_run_gcs_bucket_topology_destruction_path_uncertainties(dedupe(uncertainties))
 
 
+class CurrentCloudRunGcsBucketTopologyDestructionPaths:
+    """Recompute bucket-topology destruction proofs against the current resources.
+
+    Per-bucket IAM facts are computed on first use and shared by every workload asked about that bucket,
+    so revalidating many paths does not repeat them. Nothing is tracked: build a new instance for each
+    evaluation, because resource changes are not observed.
+    """
+
+    def __init__(
+        self,
+        resources: Sequence[NormalizedResource],
+        context: GcpDecorationContext,
+        grant_context: GcsGrantConstraintContext,
+    ) -> None:
+        self._context = context
+        self._grant_context = grant_context
+        self._iam_resources = _iam_resources(resources)
+        self._project_organizations = _project_organizations(resources)
+        self._resource_facts: tuple[_IamResourceFacts, ...] | None = None
+        # Entries keep the bucket they were computed for, so another object at the same address is recomputed.
+        self._views: dict[str, tuple[NormalizedResource, tuple[_TargetIamView, ...]]] = {}
+
+    def paths(
+        self,
+        workload: NormalizedResource,
+        bucket: NormalizedResource,
+    ) -> list[GcpCloudRunGcsBucketTopologyDestructionPath]:
+        if (
+            workload.resource_type not in GCP_CLOUD_RUN_RESOURCE_TYPES
+            or bucket.resource_type != GcpResourceType.STORAGE_BUCKET
+        ):
+            return []
+        views = self._views_for(bucket)
+        if not views:
+            return []
+        paths, _uncertainties = _cloud_run_gcs_bucket_topology_destruction_paths(
+            workload,
+            views,
+            self._grant_context.custom_roles,
+            self._project_organizations,
+            self._grant_context,
+        )
+        return paths
+
+    def _views_for(self, bucket: NormalizedResource) -> tuple[_TargetIamView, ...]:
+        cached = self._views.get(bucket.address)
+        if cached is None or cached[0] is not bucket:
+            target = _bucket_target(bucket)
+            if self._resource_facts is None:
+                self._resource_facts = _iam_resources_facts(self._iam_resources, self._grant_context.custom_roles)
+            views = () if target is None else (_target_iam_view(target, self._resource_facts, self._context),)
+            cached = (bucket, views)
+            self._views[bucket.address] = cached
+        return cached[1]
+
+
 def current_cloud_run_gcs_bucket_topology_destruction_paths(
     workload: NormalizedResource,
     bucket: NormalizedResource,
@@ -185,26 +241,21 @@ def current_cloud_run_gcs_bucket_topology_destruction_paths(
     *,
     grant_context: GcsGrantConstraintContext | None = None,
 ) -> list[GcpCloudRunGcsBucketTopologyDestructionPath]:
-    """Recompute proofs, optionally reusing dependencies for the same current resources."""
+    """Recompute proofs, optionally reusing dependencies for the same current resources.
+
+    Callers revalidating many paths should share one `CurrentCloudRunGcsBucketTopologyDestructionPaths`.
+    """
 
     if (
         workload.resource_type not in GCP_CLOUD_RUN_RESOURCE_TYPES
         or bucket.resource_type != GcpResourceType.STORAGE_BUCKET
     ):
         return []
-    target = _bucket_target(bucket)
-    if target is None:
+    if _bucket_target(bucket) is None:
         return []
     if grant_context is None:
         grant_context = GcsGrantConstraintContext.build(resources)
-    paths, _uncertainties = _cloud_run_gcs_bucket_topology_destruction_paths(
-        workload,
-        _target_iam_views((target,), _iam_resources(resources), context, grant_context.custom_roles),
-        grant_context.custom_roles,
-        _project_organizations(resources),
-        grant_context,
-    )
-    return paths
+    return CurrentCloudRunGcsBucketTopologyDestructionPaths(resources, context, grant_context).paths(workload, bucket)
 
 
 def _cloud_run_gcs_bucket_topology_destruction_paths(
@@ -904,6 +955,31 @@ def _iam_resource_facts(
     )
 
 
+def _iam_resources_facts(
+    iam_resources: Sequence[NormalizedResource],
+    custom_roles: GcpCustomRoleIndex,
+) -> tuple[_IamResourceFacts, ...]:
+    return tuple(_iam_resource_facts(resource, custom_roles) for resource in iam_resources)
+
+
+def _target_iam_view(
+    target: _BucketTarget,
+    resource_facts: Sequence[_IamResourceFacts],
+    context: GcpDecorationContext,
+) -> _TargetIamView:
+    scoped_resources = tuple(
+        _ScopedIamResource(facts, *_iam_scope(facts.resource, target, context)) for facts in resource_facts
+    )
+    ambiguous_scopes, ambiguous_roles, manager_uncertainties = _iam_manager_ambiguities(target, scoped_resources)
+    return _TargetIamView(
+        target=target,
+        scoped_resources=scoped_resources,
+        ambiguous_scopes=frozenset(ambiguous_scopes),
+        ambiguous_roles=frozenset(ambiguous_roles),
+        manager_uncertainties=tuple(manager_uncertainties),
+    )
+
+
 def _target_iam_views(
     targets: Sequence[_BucketTarget],
     iam_resources: Sequence[NormalizedResource],
@@ -911,23 +987,8 @@ def _target_iam_views(
     custom_roles: GcpCustomRoleIndex,
 ) -> tuple[_TargetIamView, ...]:
     """Evaluate every IAM resource against every target once, for reuse across workloads."""
-    resource_facts = tuple(_iam_resource_facts(resource, custom_roles) for resource in iam_resources)
-    views: list[_TargetIamView] = []
-    for target in targets:
-        scoped_resources = tuple(
-            _ScopedIamResource(facts, *_iam_scope(facts.resource, target, context)) for facts in resource_facts
-        )
-        ambiguous_scopes, ambiguous_roles, manager_uncertainties = _iam_manager_ambiguities(target, scoped_resources)
-        views.append(
-            _TargetIamView(
-                target=target,
-                scoped_resources=scoped_resources,
-                ambiguous_scopes=frozenset(ambiguous_scopes),
-                ambiguous_roles=frozenset(ambiguous_roles),
-                manager_uncertainties=tuple(manager_uncertainties),
-            )
-        )
-    return tuple(views)
+    resource_facts = _iam_resources_facts(iam_resources, custom_roles)
+    return tuple(_target_iam_view(target, resource_facts, context) for target in targets)
 
 
 def _iam_resources(

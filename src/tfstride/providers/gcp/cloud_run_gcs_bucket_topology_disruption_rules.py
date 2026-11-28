@@ -19,12 +19,11 @@ from tfstride.providers.gcp.cloud_run_public_invocation import (
     current_cloud_run_public_exposure_reasons,
     current_cloud_run_public_invokers,
 )
-from tfstride.providers.gcp.gcs_grant_evaluation import GcsGrantConstraintContext
 from tfstride.providers.gcp.object_storage_topology_destruction_evidence import (
     GcpCloudRunGcsBucketTopologyDestructionPath,
 )
 from tfstride.providers.gcp.resource_decoration.cloud_run_gcs_bucket_topology_destruction_paths import (
-    current_cloud_run_gcs_bucket_topology_destruction_paths,
+    CurrentCloudRunGcsBucketTopologyDestructionPaths,
 )
 from tfstride.providers.gcp.resource_facts import gcp_facts
 from tfstride.providers.gcp.resource_index import GcpDecorationContext
@@ -75,7 +74,9 @@ class GcpCloudRunGcsBucketTopologyDisruptionRuleDetectors:
             return []
 
         resources = list(context.inventory.resources)
-        decoration_context = GcpDecorationContext(grant_context.index)
+        current_topology_paths = CurrentCloudRunGcsBucketTopologyDestructionPaths(
+            resources, GcpDecorationContext(grant_context.index), grant_context
+        )
         findings: list[Finding] = []
         for workload in context.inventory.by_type(*GCP_CLOUD_RUN_RESOURCE_TYPES):
             public_invokers = current_cloud_run_public_invokers(
@@ -92,8 +93,7 @@ class GcpCloudRunGcsBucketTopologyDisruptionRuleDetectors:
                     cached_path,
                     workload,
                     context,
-                    decoration_context,
-                    grant_context,
+                    current_topology_paths,
                 )
                 if current_path is not None:
                     paths.append(current_path)
@@ -170,8 +170,7 @@ def _current_topology_path(
     cached_path: Mapping[str, object],
     workload: NormalizedResource,
     context: RuleEvaluationContext,
-    decoration_context: GcpDecorationContext,
-    grant_context: GcsGrantConstraintContext,
+    current_topology_paths: CurrentCloudRunGcsBucketTopologyDestructionPaths,
 ) -> GcpCloudRunGcsBucketTopologyDestructionPath | None:
     if (
         cached_path.get("workload_address") != workload.address
@@ -199,13 +198,7 @@ def _current_topology_path(
     if bucket is None or bucket.provider != "gcp" or bucket.resource_type != GcpResourceType.STORAGE_BUCKET:
         return None
 
-    current_paths = current_cloud_run_gcs_bucket_topology_destruction_paths(
-        workload,
-        bucket,
-        list(context.inventory.resources),
-        decoration_context,
-        grant_context=grant_context,
-    )
+    current_paths = current_topology_paths.paths(workload, bucket)
     return next(
         (
             current_path

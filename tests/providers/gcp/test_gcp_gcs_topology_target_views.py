@@ -2,27 +2,37 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import unittest
+from unittest.mock import patch
 
 from tests.helpers.gcp_gcs_plan import (
+    CASES,
     CUSTOM_ROLE,
     PROJECT,
     _bucket,
     _bucket_grant,
     _project_grant,
     _workload,
+    build_gcs_candidate_resources,
+    build_gcs_case,
     service_account_member,
 )
 from tests.providers.gcp.normalizer_support import _terraform_resource
-from tfstride.models import TerraformResource
+from tests.providers.gcp.test_gcp_gcs_topology_workload_independence import _overlapping_manager_resources
+from tfstride.models import NormalizedResource, TerraformResource
 from tfstride.providers.gcp.gcs_grant_evaluation import GcsGrantConstraintContext
+from tfstride.providers.gcp.metadata import GcpResourceMetadata
 from tfstride.providers.gcp.normalizer import GcpNormalizer
+from tfstride.providers.gcp.resource_decoration import cloud_run_gcs_bucket_topology_destruction_paths as topology
 from tfstride.providers.gcp.resource_decoration.cloud_run_gcs_bucket_topology_destruction_paths import (
+    CurrentCloudRunGcsBucketTopologyDestructionPaths,
     _bucket_targets,
     _iam_resources,
     _target_iam_views,
     _TargetIamView,
+    current_cloud_run_gcs_bucket_topology_destruction_paths,
 )
 from tfstride.providers.gcp.resource_facts import gcp_facts
 from tfstride.providers.gcp.resource_index import GcpDecorationContext, GcpResourceIndexBuilder
@@ -260,6 +270,90 @@ class GcpGcsTopologyTargetViewTests(unittest.TestCase):
         self.assertEqual(paths, 0)
         self.assertEqual(len(uncertainties), 1)
         self.assertIn("is ambiguous because authoritative role bindings overlap", uncertainties[0])
+
+
+_TOPOLOGY = "tfstride.providers.gcp.resource_decoration.cloud_run_gcs_bucket_topology_destruction_paths"
+
+
+def _revalidation(
+    resources: list[TerraformResource],
+) -> tuple[
+    CurrentCloudRunGcsBucketTopologyDestructionPaths,
+    GcsGrantConstraintContext,
+    GcpDecorationContext,
+    list[NormalizedResource],
+    list[NormalizedResource],
+    list[NormalizedResource],
+]:
+    inventory = GcpNormalizer().normalize(resources)
+    normalized = list(inventory.resources)
+    grant_context = GcsGrantConstraintContext.build(normalized)
+    context = GcpDecorationContext(grant_context.index)
+    workloads = [item for item in normalized if item.resource_type == GcpResourceType.CLOUD_RUN_V2_SERVICE]
+    buckets = list(inventory.by_type(GcpResourceType.STORAGE_BUCKET))
+    resolver = CurrentCloudRunGcsBucketTopologyDestructionPaths(normalized, context, grant_context)
+    return resolver, grant_context, context, normalized, workloads, buckets
+
+
+class GcpGcsTopologyRevalidationReuseTests(unittest.TestCase):
+    def _assert_matches_one_off_recomputation(self, resources: list[TerraformResource]) -> int:
+        resolver, grant_context, context, normalized, workloads, buckets = _revalidation(resources)
+        pairs = [(workload, bucket) for workload in workloads for bucket in buckets]
+        produced = 0
+        for order in (pairs, list(reversed(pairs)), pairs):
+            for workload, bucket in order:
+                expected = current_cloud_run_gcs_bucket_topology_destruction_paths(
+                    workload, bucket, normalized, context, grant_context=grant_context
+                )
+                produced += len(expected)
+                with self.subTest(workload=workload.address, bucket=bucket.address):
+                    self.assertEqual(resolver.paths(workload, bucket), expected)
+        return produced
+
+    def test_shared_resolver_matches_one_off_recomputation_for_every_pair(self) -> None:
+        produced = 0
+        for case in CASES:
+            with self.subTest(case=case):
+                produced += self._assert_matches_one_off_recomputation(build_gcs_case(case))
+        produced += self._assert_matches_one_off_recomputation(_overlapping_manager_resources())
+        produced += self._assert_matches_one_off_recomputation(build_gcs_candidate_resources(4, 3))
+
+        self.assertGreater(produced, 0)
+
+    def test_bucket_facts_are_computed_once_per_bucket_however_many_workloads_ask(self) -> None:
+        resolver, _, _, normalized, workloads, buckets = _revalidation(build_gcs_candidate_resources(5, 4))
+        iam_resources = [item for item in normalized if item.resource_type.endswith("_iam_member")]
+
+        with (
+            patch(f"{_TOPOLOGY}._target_iam_view", wraps=topology._target_iam_view) as views,
+            patch(f"{_TOPOLOGY}._iam_resource_facts", wraps=topology._iam_resource_facts) as facts,
+        ):
+            for _ in range(2):
+                for workload in workloads:
+                    for bucket in buckets:
+                        resolver.paths(workload, bucket)
+
+        self.assertEqual(views.call_count, len(buckets))
+        self.assertEqual(facts.call_count, len(iam_resources))
+
+    def test_a_different_bucket_object_at_the_same_address_is_recomputed(self) -> None:
+        resolver, _, _, _, workloads, buckets = _revalidation(build_gcs_candidate_resources(2, 2))
+        workload = workloads[0]
+        bucket = buckets[0]
+        before = resolver.paths(workload, bucket)
+        self.assertTrue(before)
+
+        renamed = copy.deepcopy(bucket)
+        gcp_facts(renamed).set(GcpResourceMetadata.BUCKET_NAME, "renamed-bucket")
+        self.assertNotEqual(resolver.paths(workload, renamed), before)
+        self.assertEqual(resolver.paths(workload, bucket), before)
+
+    def test_non_workloads_and_non_buckets_have_no_paths(self) -> None:
+        resolver, _, _, normalized, workloads, buckets = _revalidation(build_gcs_candidate_resources(1, 1))
+        other = next(item for item in normalized if item.resource_type.endswith("_iam_member"))
+
+        self.assertEqual(resolver.paths(other, buckets[0]), [])
+        self.assertEqual(resolver.paths(workloads[0], other), [])
 
 
 if __name__ == "__main__":
