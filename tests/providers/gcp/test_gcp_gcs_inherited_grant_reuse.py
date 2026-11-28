@@ -8,15 +8,20 @@ with a context built just for that query.
 
 from __future__ import annotations
 
+import copy
 import json
 import unittest
 from collections.abc import Sequence
 from typing import Any, cast
+from unittest.mock import patch
 
 from tests.providers.gcp.normalizer_support import _terraform_resource
 from tfstride.models import NormalizedResource, TerraformResource
 from tfstride.providers.gcp.gcs_grant_evaluation import GcsGrantConstraintContext
+from tfstride.providers.gcp.gcs_project_grants import ancestor_grant_sources, project_grant_sources
+from tfstride.providers.gcp.metadata import GcpResourceMetadata
 from tfstride.providers.gcp.normalizer import GcpNormalizer
+from tfstride.providers.gcp.resource_facts import gcp_facts
 from tfstride.providers.gcp.resource_types import GcpResourceType
 
 _P1 = "tfstride-demo"
@@ -186,21 +191,72 @@ class GcpGcsInheritedGrantReuseTests(unittest.TestCase):
                     )
 
     def test_returned_grants_are_independent_of_later_queries(self) -> None:
+        resources = _inventory()
+        context, buckets = _normalized(resources)
+        scopes_tampered: set[str] = set()
+
+        for principal in _PRINCIPALS:
+            for bucket in buckets:
+                grants, _ = context.bindings(principal, bucket)
+                for grant in grants:
+                    scopes_tampered.add(str(grant["source"]).split(".")[0])
+                    members = cast("list[object] | None", grant.get("members"))
+                    if members is not None:
+                        members.append("tampered")
+                    grant["condition"] = {"title": "tampered"}
+                    grant["role"] = "tampered"
+
+        fresh, fresh_buckets = _normalized(resources)
+        for principal in _PRINCIPALS:
+            for bucket in buckets:
+                fresh_bucket = next(item for item in fresh_buckets if item.address == bucket.address)
+                with self.subTest(principal=principal, bucket=bucket.address):
+                    self.assertEqual(_answer(context, principal, bucket), _answer(fresh, principal, fresh_bucket))
+        # The scenario must hand out grants from project, folder and organization scopes.
+        self.assertTrue(
+            {"google_project_iam_binding", "google_folder_iam_member", "google_organization_iam_member"}
+            <= scopes_tampered
+        )
+
+
+class GcpGcsInheritedSelectionReuseTests(unittest.TestCase):
+    def test_inherited_sources_are_selected_once_per_bucket_however_many_principals_ask(self) -> None:
+        context, buckets = _normalized(_inventory())
+        module = "tfstride.providers.gcp.gcs_grant_evaluation"
+
+        with (
+            patch(f"{module}.project_grant_sources", wraps=project_grant_sources) as project_selection,
+            patch(f"{module}.ancestor_grant_sources", wraps=ancestor_grant_sources) as ancestor_selection,
+        ):
+            for _ in range(3):
+                for principal in (*_PRINCIPALS, "user:nobody@example.com"):
+                    for bucket in buckets:
+                        context.bindings(principal, bucket)
+
+        self.assertEqual(project_selection.call_count, len(buckets))
+        self.assertEqual(ancestor_selection.call_count, len(buckets))
+
+    def test_a_different_bucket_object_at_the_same_address_is_reselected(self) -> None:
         context, buckets = _normalized(_inventory())
         bucket = next(item for item in buckets if item.address == "google_storage_bucket.b0")
-        first, _ = context.bindings(_A, bucket)
-        snapshot = json.dumps(first, sort_keys=True, default=str)
+        before_grants, before_problems = context.bindings(_B, bucket)
 
-        for grant in first:
-            members = cast("list[object] | None", grant.get("members"))
-            if members is not None:
-                members.append("tampered")
-            grant["condition"] = {"title": "tampered"}
-            grant["role"] = "tampered"
-        second, _ = context.bindings(_A, bucket)
+        moved = copy.deepcopy(bucket)
+        gcp_facts(moved).set(GcpResourceMetadata.PROJECT, _P2)
+        after_grants, after_problems = context.bindings(_B, moved)
+        again_grants, again_problems = context.bindings(_B, bucket)
 
-        self.assertNotIn("tampered", json.dumps(second, sort_keys=True, default=str))
-        self.assertNotEqual(json.dumps(first, sort_keys=True, default=str), snapshot)
+        def project_sources(grants: list[dict[str, object]]) -> set[object]:
+            return {grant["source"] for grant in grants if grant.get("grant_project")}
+
+        # In P1, B holds a clean project grant. Moved into P2, the authoritative policy overlaps it instead.
+        self.assertEqual(project_sources(before_grants), {"google_project_iam_binding.p1_b_creator"})
+        self.assertEqual(project_sources(after_grants), set())
+        self.assertTrue(any("google_project_iam_policy.p2_policy" in problem for problem in after_problems))
+        self.assertEqual(
+            json.dumps([again_grants, again_problems], sort_keys=True, default=str),
+            json.dumps([before_grants, before_problems], sort_keys=True, default=str),
+        )
 
 
 if __name__ == "__main__":

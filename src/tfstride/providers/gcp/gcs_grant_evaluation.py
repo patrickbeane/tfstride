@@ -7,9 +7,9 @@ An authority result does not establish network reachability or operation success
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Literal, NotRequired, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, TypeVar, cast
 
 from tfstride.models import NormalizedResource
 from tfstride.providers.coercion import dedupe
@@ -17,11 +17,15 @@ from tfstride.providers.gcp.custom_role_index import GcpCustomRoleIndex, build_g
 from tfstride.providers.gcp.gcs_custom_role_evaluation import assess_inherited_gcs_custom_role
 from tfstride.providers.gcp.gcs_grant_constraints import GcsPermissionConstraint, gcs_permission_constraints
 from tfstride.providers.gcp.gcs_project_grants import (
+    AncestorGrantSources,
     BucketIamManager,
+    ProjectGrantSources,
     ancestor_grant_candidates,
+    ancestor_grant_sources,
     bucket_grant_candidates,
     bucket_iam_managers,
     project_grant_candidates,
+    project_grant_sources,
     project_reference_index,
 )
 from tfstride.providers.gcp.protected_data_evidence import (
@@ -118,6 +122,9 @@ class _GcsRoleAccess:
     matched_permissions: tuple[str, ...] = ()
 
 
+_Selection = TypeVar("_Selection")
+
+
 @dataclass(frozen=True, slots=True)
 class GcsGrantConstraintContext:
     """Indexes reusable within one evaluation phase; rebuild after input mutations."""
@@ -127,9 +134,9 @@ class GcsGrantConstraintContext:
     projects: ResourceReferenceIndex
     custom_roles: GcpCustomRoleIndex
     deny_policies: tuple[NormalizedResource, ...]
-    # Managers depend on the bucket, not the principal. Entries keep the bucket they were computed for
+    # Selections depend on the bucket, not the principal. Entries keep the bucket they were computed for
     # so a different object with the same address is recomputed instead of reusing stale selections.
-    _bucket_managers: dict[str, tuple[NormalizedResource, tuple[BucketIamManager, ...]]] = field(
+    _bucket_selections: dict[tuple[str, str], tuple[NormalizedResource, object]] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
 
@@ -148,20 +155,30 @@ class GcsGrantConstraintContext:
             ),
         )
 
-    def bucket_managers(self, bucket: NormalizedResource) -> tuple[BucketIamManager, ...]:
-        cached = self._bucket_managers.get(bucket.address)
+    def _selection(self, kind: str, bucket: NormalizedResource, select: Callable[[], _Selection]) -> _Selection:
+        key = (kind, bucket.address)
+        cached = self._bucket_selections.get(key)
         if cached is None or cached[0] is not bucket:
-            cached = (bucket, bucket_iam_managers(bucket, self.resources, self.index))
-            self._bucket_managers[bucket.address] = cached
-        return cached[1]
+            cached = (bucket, select())
+            self._bucket_selections[key] = cached
+        return cast("_Selection", cached[1])
+
+    def bucket_managers(self, bucket: NormalizedResource) -> tuple[BucketIamManager, ...]:
+        return self._selection("bucket", bucket, lambda: bucket_iam_managers(bucket, self.resources, self.index))
+
+    def project_sources(self, bucket: NormalizedResource) -> ProjectGrantSources:
+        return self._selection("project", bucket, lambda: project_grant_sources(bucket, self.resources, self.projects))
+
+    def ancestor_sources(self, bucket: NormalizedResource) -> AncestorGrantSources:
+        return self._selection("ancestor", bucket, lambda: ancestor_grant_sources(bucket, self.resources, self.index))
 
     def bindings(self, principal: str, bucket: NormalizedResource) -> tuple[list[dict[str, object]], list[str]]:
         local, local_problems = bucket_grant_candidates(principal, bucket, self.bucket_managers(bucket))
         inherited, problems = project_grant_candidates(
-            principal, bucket, self.resources, self.projects, self.custom_roles
+            principal, bucket, self.project_sources(bucket), self.custom_roles
         )
         ancestors, ancestor_problems = ancestor_grant_candidates(
-            principal, bucket, self.resources, self.index, self.custom_roles
+            principal, bucket, self.ancestor_sources(bucket), self.custom_roles
         )
         return [*local, *inherited, *ancestors], [*local_problems, *problems, *ancestor_problems]
 

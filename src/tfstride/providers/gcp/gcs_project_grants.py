@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, cast
 
 from tfstride.models import NormalizedResource
@@ -14,7 +16,7 @@ from tfstride.providers.gcp.iam_reference_utils import gcs_bucket_scope_name
 from tfstride.providers.gcp.metadata import GcpResourceMetadata
 from tfstride.providers.gcp.resource_decoration.iam import resolve_resource_iam_target
 from tfstride.providers.gcp.resource_facts import gcp_facts
-from tfstride.providers.gcp.resource_hierarchy import HierarchyScope
+from tfstride.providers.gcp.resource_hierarchy import HierarchyScope, ResourceHierarchy
 from tfstride.providers.gcp.resource_index import GcpResourceIndex, gcp_resource_references
 from tfstride.providers.gcp.resource_types import (
     GCP_FOLDER_IAM_RESOURCE_TYPES,
@@ -70,15 +72,45 @@ def project_scope_matches(left: str | None, right: str | None) -> bool | None:
     return False
 
 
-def project_grant_candidates(
-    principal: str,
+@dataclass(frozen=True, slots=True)
+class _MemberBinding:
+    """A binding with its members read once, so repeated principal queries need no copies."""
+
+    binding: dict[str, Any]
+    members: frozenset[str]
+
+    @property
+    def members_unknown(self) -> bool:
+        return self.binding.get("members_state") == "unknown"
+
+
+def _member_bindings(source: NormalizedResource) -> tuple[_MemberBinding, ...]:
+    return tuple(_MemberBinding(binding, frozenset(binding_members(binding))) for binding in gcp_facts(source).bindings)
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectIamManager:
+    source: NormalizedResource
+    match: bool | None
+    bindings: tuple[_MemberBinding, ...]
+    policy_data_incomplete: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectGrantSources:
+    """The project IAM managers that may apply to one bucket, independent of any principal."""
+
+    project: str | None
+    managers: tuple[ProjectIamManager, ...]
+
+
+def project_grant_sources(
     bucket: NormalizedResource,
     sources: Sequence[NormalizedResource],
     index: ResourceReferenceIndex,
-    custom_roles: GcpCustomRoleIndex,
-) -> tuple[list[dict[str, Any]], list[str]]:
+) -> ProjectGrantSources:
     project = project_identity(gcp_facts(bucket).project, index)
-    managers: list[tuple[NormalizedResource, bool | None]] = []
+    managers: list[ProjectIamManager] = []
     for source in sorted(sources, key=lambda resource: resource.address):
         if source.resource_type not in GCP_PROJECT_IAM_RESOURCE_TYPES:
             continue
@@ -88,18 +120,37 @@ def project_grant_candidates(
         )
         match = project_scope_matches(project, source_project)
         if match is not False:
-            managers.append((source, match))
+            managers.append(
+                ProjectIamManager(
+                    source,
+                    match,
+                    _member_bindings(source),
+                    source.resource_type == GcpResourceType.PROJECT_IAM_POLICY
+                    and facts.iam_policy_data_state != "configured",
+                )
+            )
+    return ProjectGrantSources(project, tuple(managers))
+
+
+def project_grant_candidates(
+    principal: str,
+    bucket: NormalizedResource,
+    grant_sources: ProjectGrantSources,
+    custom_roles: GcpCustomRoleIndex,
+) -> tuple[list[dict[str, Any]], list[str]]:
     candidates: list[dict[str, Any]] = []
     uncertainties: list[str] = []
-    for source, match in managers:
-        facts = gcp_facts(source)
-        if source.resource_type == GcpResourceType.PROJECT_IAM_POLICY and facts.iam_policy_data_state != "configured":
+    managers = grant_sources.managers
+    for manager in managers:
+        source = manager.source
+        if manager.policy_data_incomplete:
             uncertainties.append(f"{source.address} for {bucket.address}: project IAM policy data is incomplete")
-        for binding in facts.bindings:
-            if principal not in binding_members(binding) and binding.get("members_state") != "unknown":
+        for member_binding in manager.bindings:
+            binding = member_binding.binding
+            if principal not in member_binding.members and not member_binding.members_unknown:
                 continue
             prefix = f"{source.address} for {bucket.address}"
-            if match is not True:
+            if manager.match is not True:
                 uncertainties.append(f"{prefix}: project membership is unresolved")
                 continue
             problem = _binding_problem(source, binding)
@@ -107,28 +158,46 @@ def project_grant_candidates(
                 uncertainties.append(f"{prefix}: {problem}")
                 continue
             conflicts = [
-                other.address
-                for other, _ in managers
-                if other.address != source.address and _conflicts(source, binding, other, custom_roles)
+                other.source.address
+                for other in managers
+                if other.source.address != source.address and _conflicts(source, binding, other.source, custom_roles)
             ]
             if conflicts:
                 uncertainties.append(
                     f"{prefix}: overlapping authoritative project IAM managers: {', '.join(sorted(conflicts))}"
                 )
                 continue
-            candidates.append({**binding, "source": source.address, "grant_project": project})
+            candidates.append(
+                {**copy.deepcopy(binding), "source": source.address, "grant_project": grant_sources.project}
+            )
     return candidates, uncertainties
 
 
-def ancestor_grant_candidates(
-    principal: str,
+@dataclass(frozen=True, slots=True)
+class AncestorIamManager:
+    source: NormalizedResource
+    kind: str
+    scope: HierarchyScope | None
+    match: bool | None
+    bindings: tuple[_MemberBinding, ...]
+    policy_data_incomplete: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AncestorGrantSources:
+    """The folder and organization IAM managers that may apply to one bucket, independent of any principal."""
+
+    hierarchy: ResourceHierarchy
+    managers: tuple[AncestorIamManager, ...]
+
+
+def ancestor_grant_sources(
     bucket: NormalizedResource,
     sources: Sequence[NormalizedResource],
     index: GcpResourceIndex,
-    custom_roles: GcpCustomRoleIndex,
-) -> tuple[list[dict[str, Any]], list[str]]:
+) -> AncestorGrantSources:
     hierarchy = bucket_hierarchy(bucket, index)
-    managers: list[tuple[NormalizedResource, str, HierarchyScope | None, bool | None]] = []
+    managers: list[AncestorIamManager] = []
     for source in sorted(sources, key=lambda item: item.address):
         if source.resource_type not in GCP_ORG_FOLDER_IAM_RESOURCE_TYPES:
             continue
@@ -138,15 +207,36 @@ def ancestor_grant_candidates(
         scope = ancestor_scope(value, kind, index) if facts.iam_scope_reference_state == "configured" else None
         match = hierarchy.contains(scope)
         if match is not False:
-            managers.append((source, kind, scope, match))
+            managers.append(
+                AncestorIamManager(
+                    source,
+                    kind,
+                    scope,
+                    match,
+                    _member_bindings(source),
+                    source.resource_type.endswith("_iam_policy") and facts.iam_policy_data_state != "configured",
+                )
+            )
+    return AncestorGrantSources(hierarchy, tuple(managers))
+
+
+def ancestor_grant_candidates(
+    principal: str,
+    bucket: NormalizedResource,
+    grant_sources: AncestorGrantSources,
+    custom_roles: GcpCustomRoleIndex,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    hierarchy = grant_sources.hierarchy
+    managers = grant_sources.managers
     grants: list[dict[str, Any]] = []
     problems: list[str] = []
-    for source, kind, scope, match in managers:
-        facts = gcp_facts(source)
-        if source.resource_type.endswith("_iam_policy") and facts.iam_policy_data_state != "configured":
+    for manager in managers:
+        source, kind, scope, match = manager.source, manager.kind, manager.scope, manager.match
+        if manager.policy_data_incomplete:
             problems.append(f"{source.address} for {bucket.address}: ancestor IAM policy data is incomplete")
-        for binding in facts.bindings:
-            if principal not in binding_members(binding) and binding.get("members_state") != "unknown":
+        for member_binding in manager.bindings:
+            binding = member_binding.binding
+            if principal not in member_binding.members and not member_binding.members_unknown:
                 continue
             problem = _binding_problem(source, binding)
             if match is not True or scope is None or problem:
@@ -158,11 +248,11 @@ def ancestor_grant_candidates(
             # Authoritative policies only replace grants at their own scope.
             # A parent and child grant remain independent alternatives.
             if any(
-                other.address != source.address
-                and other_kind == kind
-                and (other_scope is None or other_scope.key == scope.key)
-                and _conflicts(source, binding, other, custom_roles)
-                for other, other_kind, other_scope, _ in managers
+                other.source.address != source.address
+                and other.kind == kind
+                and (other.scope is None or other.scope.key == scope.key)
+                and _conflicts(source, binding, other.source, custom_roles)
+                for other in managers
             ):
                 problems.append(
                     f"{source.address} for {bucket.address}: overlapping authoritative ancestor IAM managers"
@@ -170,7 +260,7 @@ def ancestor_grant_candidates(
                 continue
             grants.append(
                 {
-                    **binding,
+                    **copy.deepcopy(binding),
                     "source": source.address,
                     "grant_scope_kind": kind,
                     "grant_scope": scope.key,
