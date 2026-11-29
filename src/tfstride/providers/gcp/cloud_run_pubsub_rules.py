@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, cast
+from functools import cached_property
+from typing import Any, Literal, cast
 
 from tfstride.analysis.finding_factory import FindingFactory
 from tfstride.analysis.finding_helpers import (
@@ -18,7 +19,7 @@ from tfstride.providers.gcp.cloud_run_public_invocation import (
     current_cloud_run_public_exposure_reasons,
     current_cloud_run_public_invokers,
 )
-from tfstride.providers.gcp.custom_role_index import build_gcp_custom_role_index
+from tfstride.providers.gcp.custom_role_index import GcpCustomRoleIndex, build_gcp_custom_role_index
 from tfstride.providers.gcp.iam_reference_utils import custom_role_reference_keys
 from tfstride.providers.gcp.resource_decoration.cloud_run_pubsub_message_removal_paths import (
     _delivery_evidence,
@@ -282,6 +283,7 @@ class GcpCloudRunPubsubAccessRuleDetectors:
             return []
 
         current_resources = list(context.inventory.resources)
+        revalidation = _MessageRemovalRevalidation(current_resources)
         findings: list[Finding] = []
         for workload in context.inventory.by_type(*GCP_CLOUD_RUN_RESOURCE_TYPES):
             public_invokers = current_cloud_run_public_invokers(
@@ -295,7 +297,7 @@ class GcpCloudRunPubsubAccessRuleDetectors:
             removal_paths = [
                 path
                 for path in gcp_facts(workload).cloud_run_pubsub_message_removal_paths
-                if _is_current_message_removal_path(path, workload, context)
+                if _is_current_message_removal_path(path, workload, context, revalidation)
             ]
             if not removal_paths:
                 continue
@@ -464,10 +466,67 @@ def _is_deterministic_consume_path(
     return role in _SUBSCRIPTION_CONSUMER_ROLES
 
 
+_AmbiguousScopes = frozenset[tuple[Literal["project", "subscription"], str]]
+_AmbiguousRoles = frozenset[tuple[Literal["project", "subscription"], str, str]]
+
+
+class _MessageRemovalRevalidation:
+    """Indexes shared by revalidating every cached message-removal path in one rule evaluation.
+
+    None of them depends on the workload or the path, so each is built on first use from the current
+    resources and reused. Build a new instance for each evaluation: resource changes are not observed.
+    """
+
+    def __init__(self, resources: Sequence[NormalizedResource]) -> None:
+        self.resources = resources
+        # Entries keep the subscription they were computed for, so another object at the same
+        # address is recomputed instead of reusing a stale result.
+        self._ambiguities: dict[str, tuple[NormalizedResource, str, _AmbiguousScopes, _AmbiguousRoles]] = {}
+
+    @cached_property
+    def decoration_context(self) -> GcpDecorationContext:
+        return GcpDecorationContext(GcpResourceIndexBuilder().build(list(self.resources)))
+
+    @cached_property
+    def custom_roles(self) -> GcpCustomRoleIndex:
+        return build_gcp_custom_role_index(self.resources)
+
+    @cached_property
+    def project_organizations(self) -> Mapping[str, str]:
+        return _project_organizations(self.resources)
+
+    @cached_property
+    def iam_resources(self) -> tuple[NormalizedResource, ...]:
+        return tuple(
+            resource
+            for resource in self.resources
+            if resource.resource_type in (GCP_PROJECT_IAM_RESOURCE_TYPES | GCP_PUBSUB_SUBSCRIPTION_IAM_RESOURCE_TYPES)
+        )
+
+    def ambiguities(
+        self,
+        subscription: NormalizedResource,
+        subscription_project: str,
+    ) -> tuple[_AmbiguousScopes, _AmbiguousRoles]:
+        cached = self._ambiguities.get(subscription.address)
+        if cached is None or cached[0] is not subscription or cached[1] != subscription_project:
+            ambiguous_scopes, ambiguous_roles, _ = _iam_manager_ambiguities(
+                subscription,
+                subscription_project,
+                self.iam_resources,
+                self.decoration_context,
+                self.custom_roles,
+            )
+            cached = (subscription, subscription_project, frozenset(ambiguous_scopes), frozenset(ambiguous_roles))
+            self._ambiguities[subscription.address] = cached
+        return cached[2], cached[3]
+
+
 def _is_current_message_removal_path(
     path: Mapping[str, Any],
     workload: NormalizedResource,
     context: RuleEvaluationContext,
+    revalidation: _MessageRemovalRevalidation,
 ) -> bool:
     if (
         path.get("operation") != _MESSAGE_DISRUPTION_OPERATION
@@ -562,15 +621,11 @@ def _is_current_message_removal_path(
     ):
         return False
 
-    current_resources = list(context.inventory.resources)
-    decoration_context = GcpDecorationContext(GcpResourceIndexBuilder().build(current_resources))
-    lifecycles = build_gcp_custom_role_index(current_resources)
-    project_organizations = _project_organizations(current_resources)
     current_role_access, role_scope_compatibility = _role_access(
         role,
-        lifecycles,
+        revalidation.custom_roles,
         subscription_project,
-        project_organizations,
+        revalidation.project_organizations,
     )
     if current_role_access is None or role_scope_compatibility is not None:
         return False
@@ -578,19 +633,13 @@ def _is_current_message_removal_path(
         iam_resource,
         subscription,
         subscription_project,
-        decoration_context,
+        revalidation.decoration_context,
     )
     if scope_uncertainty is not None or iam_scope_type != path.get("scope_type") or iam_scope != path.get("scope"):
         return False
     if path.get("grant_basis") != ("project_iam" if iam_scope_type == "project" else "subscription_iam"):
         return False
-    if _current_pubsub_iam_manager_is_ambiguous(
-        path,
-        subscription,
-        subscription_project,
-        current_resources,
-        decoration_context,
-    ):
+    if _current_pubsub_iam_manager_is_ambiguous(path, subscription, subscription_project, revalidation):
         return False
     current_binding_source = _current_pubsub_grant_source(
         path,
@@ -630,28 +679,15 @@ def _current_pubsub_iam_manager_is_ambiguous(
     path: Mapping[str, Any],
     subscription: NormalizedResource,
     subscription_project: str,
-    resources: Sequence[NormalizedResource],
-    decoration_context: GcpDecorationContext,
+    revalidation: _MessageRemovalRevalidation,
 ) -> bool:
-    iam_resources = tuple(
-        resource
-        for resource in resources
-        if resource.resource_type in (GCP_PROJECT_IAM_RESOURCE_TYPES | GCP_PUBSUB_SUBSCRIPTION_IAM_RESOURCE_TYPES)
-    )
-    lifecycles = build_gcp_custom_role_index(resources)
-    ambiguous_scopes, ambiguous_roles, _ = _iam_manager_ambiguities(
-        subscription,
-        subscription_project,
-        iam_resources,
-        decoration_context,
-        lifecycles,
-    )
+    ambiguous_scopes, ambiguous_roles = revalidation.ambiguities(subscription, subscription_project)
     role = _known_string(path.get("role"))
     scope_type = path.get("scope_type")
     scope = _known_string(path.get("scope"))
     if role is None or scope_type not in {"project", "subscription"} or scope is None:
         return True
-    role_key = _role_reconciliation_key(role, lifecycles)
+    role_key = _role_reconciliation_key(role, revalidation.custom_roles)
     return (scope_type, scope) in ambiguous_scopes or (scope_type, scope, role_key) in ambiguous_roles
 
 
