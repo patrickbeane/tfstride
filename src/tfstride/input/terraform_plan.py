@@ -20,6 +20,12 @@ def load_terraform_plan(path: str | Path) -> TerraformPlan:
         payload = json.loads(plan_path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise TerraformPlanLoadError(f"Terraform plan file not found: {plan_path}") from exc
+    except IsADirectoryError as exc:
+        raise TerraformPlanLoadError(f"Terraform plan path is a directory: {plan_path}") from exc
+    except OSError as exc:
+        raise TerraformPlanLoadError(f"Failed to read Terraform plan file {plan_path}: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise TerraformPlanLoadError(f"Failed to decode Terraform plan JSON in {plan_path}: {exc}") from exc
     except json.JSONDecodeError as exc:
         raise TerraformPlanLoadError(f"Failed to parse Terraform plan JSON in {plan_path}: {exc.msg}") from exc
 

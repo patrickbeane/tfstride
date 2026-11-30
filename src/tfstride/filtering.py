@@ -242,6 +242,12 @@ def _load_json_object(path: str | Path, *, label: str) -> dict[str, Any]:
         payload = json.loads(file_path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise FindingFilterLoadError(f"{label.title()} file not found: {file_path}") from exc
+    except IsADirectoryError as exc:
+        raise FindingFilterLoadError(f"{label.title()} path is a directory: {file_path}") from exc
+    except OSError as exc:
+        raise FindingFilterLoadError(f"Failed to read {label} file {file_path}: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise FindingFilterLoadError(f"Failed to decode {label} JSON in {file_path}: {exc}") from exc
     except json.JSONDecodeError as exc:
         raise FindingFilterLoadError(f"Failed to parse {label} JSON in {file_path}: {exc.msg}") from exc
 

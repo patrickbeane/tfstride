@@ -42,6 +42,10 @@ def load_project_config(
 
     try:
         payload = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ProjectConfigLoadError(f"Failed to read config file {config_path}: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise ProjectConfigLoadError(f"Failed to decode config TOML in {config_path}: {exc}") from exc
     except tomllib.TOMLDecodeError as exc:
         raise ProjectConfigLoadError(f"Failed to parse config TOML in {config_path}: {exc}") from exc
 

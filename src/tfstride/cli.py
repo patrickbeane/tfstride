@@ -169,21 +169,28 @@ def main(argv: list[str] | None = None) -> int:
     except (TerraformPlanLoadError, FindingFilterLoadError, ProjectConfigLoadError, ProviderRegistryError) as exc:
         sys.stderr.write(f"Input error: {exc}\n")
         return INPUT_ERROR_EXIT_CODE
+    except OSError as exc:
+        sys.stderr.write(f"Input error: {exc}\n")
+        return INPUT_ERROR_EXIT_CODE
 
     report = render_markdown(result)
     json_report = render_json(result) if args.json_output else None
     sarif_report = render_sarif(result) if args.sarif_output else None
 
-    if args.output:
-        Path(args.output).write_text(report, encoding="utf-8")
-    elif not args.quiet:
+    try:
+        if args.output:
+            Path(args.output).write_text(report, encoding="utf-8")
+        if args.json_output and json_report is not None:
+            Path(args.json_output).write_text(json_report, encoding="utf-8")
+        if args.sarif_output and sarif_report is not None:
+            Path(args.sarif_output).write_text(sarif_report, encoding="utf-8")
+    except OSError as exc:
+        sys.stderr.write(f"Input error: {exc}\n")
+        return INPUT_ERROR_EXIT_CODE
+    if not args.output and not args.quiet:
         sys.stdout.write(report)
         if not report.endswith("\n"):
             sys.stdout.write("\n")
-    if args.json_output and json_report is not None:
-        Path(args.json_output).write_text(json_report, encoding="utf-8")
-    if args.sarif_output and sarif_report is not None:
-        Path(args.sarif_output).write_text(sarif_report, encoding="utf-8")
 
     findings_failed = False
     if fail_on:
