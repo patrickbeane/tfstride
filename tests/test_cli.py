@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 from tests.helpers.paths import FIXTURES_DIR
 from tfstride.cli import (
@@ -693,6 +694,92 @@ class CliTests(unittest.TestCase):
         self.assertIn("Input error:", stderr_buffer.getvalue())
         self.assertIn("must define at least one selector", stderr_buffer.getvalue())
 
+    def test_cli_rejects_directory_and_undecodable_plans_with_input_error_exit_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            undecodable_plan_path = Path(tmp_dir) / "plan.json"
+            undecodable_plan_path.write_bytes(b"\xff\xfe not utf-8 \x00")
+            cases = (
+                (str(Path(tmp_dir)), "directory"),
+                (str(undecodable_plan_path), "decode"),
+            )
+
+            for plan_path, expected_message in cases:
+                with self.subTest(plan_path=plan_path):
+                    stdout_buffer = io.StringIO()
+                    stderr_buffer = io.StringIO()
+
+                    with redirect_stdout(stdout_buffer), redirect_stderr(stderr_buffer):
+                        exit_code = main([plan_path, "--quiet"])
+
+                    self.assertEqual(exit_code, INPUT_ERROR_EXIT_CODE)
+                    self.assertEqual("", stdout_buffer.getvalue())
+                    self.assertIn("Input error:", stderr_buffer.getvalue())
+                    self.assertIn(expected_message, stderr_buffer.getvalue())
+
+    def test_cli_rejects_directory_suppressions_with_input_error_exit_code(self) -> None:
+        stdout_buffer = io.StringIO()
+        stderr_buffer = io.StringIO()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with redirect_stdout(stdout_buffer), redirect_stderr(stderr_buffer):
+                exit_code = main([str(FIXTURE_PATH), "--quiet", "--suppressions", str(Path(tmp_dir))])
+
+        self.assertEqual(exit_code, INPUT_ERROR_EXIT_CODE)
+        self.assertEqual("", stdout_buffer.getvalue())
+        self.assertIn("Input error:", stderr_buffer.getvalue())
+        self.assertIn("directory", stderr_buffer.getvalue())
+
+    def test_cli_reports_unwritable_output_paths_with_input_error_exit_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            missing_parent = str(Path(tmp_dir) / "missing" / "report.json")
+            cases = (
+                ["--output", str(Path(tmp_dir))],
+                ["--json-output", missing_parent],
+                ["--sarif-output", missing_parent],
+                ["--baseline-output", missing_parent],
+            )
+
+            for extra_args in cases:
+                with self.subTest(extra_args=extra_args):
+                    stdout_buffer = io.StringIO()
+                    stderr_buffer = io.StringIO()
+
+                    with redirect_stdout(stdout_buffer), redirect_stderr(stderr_buffer):
+                        exit_code = main([str(FIXTURE_PATH), "--quiet", *extra_args])
+
+                    self.assertEqual(exit_code, INPUT_ERROR_EXIT_CODE)
+                    self.assertEqual("", stdout_buffer.getvalue())
+                    self.assertIn("Input error:", stderr_buffer.getvalue())
+
+    def test_cli_reports_permission_failures_with_input_error_exit_code(self) -> None:
+        # Permission failures are mocked so the tests are reliable even when
+        # running as root, where chmod-based restrictions have no effect.
+        stdout_buffer = io.StringIO()
+        stderr_buffer = io.StringIO()
+
+        with mock.patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+            with redirect_stdout(stdout_buffer), redirect_stderr(stderr_buffer):
+                read_exit_code = main([str(FIXTURE_PATH), "--quiet"])
+
+        self.assertEqual(read_exit_code, INPUT_ERROR_EXIT_CODE)
+        self.assertEqual("", stdout_buffer.getvalue())
+        self.assertIn("Input error:", stderr_buffer.getvalue())
+        self.assertIn("denied", stderr_buffer.getvalue())
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            output_path = Path(tmp_dir) / "report.md"
+            stdout_buffer = io.StringIO()
+            stderr_buffer = io.StringIO()
+
+            with mock.patch.object(Path, "write_text", side_effect=PermissionError("denied")):
+                with redirect_stdout(stdout_buffer), redirect_stderr(stderr_buffer):
+                    write_exit_code = main([str(FIXTURE_PATH), "--output", str(output_path)])
+
+        self.assertEqual(write_exit_code, INPUT_ERROR_EXIT_CODE)
+        self.assertEqual("", stdout_buffer.getvalue())
+        self.assertIn("Input error:", stderr_buffer.getvalue())
+        self.assertIn("denied", stderr_buffer.getvalue())
+
     def test_filter_loaders_accept_missing_or_current_format_versions(self) -> None:
         baseline_payloads = [
             {"findings": [{"fingerprint": "sha256:one"}]},
@@ -740,6 +827,42 @@ class CliTests(unittest.TestCase):
                         loader(path)
 
                     self.assertIn(f"Unsupported {label} version `2.0`", str(context.exception))
+
+    def test_filter_loaders_reject_unreadable_files(self) -> None:
+        loaders = (
+            ("baseline", load_baseline_fingerprints),
+            ("suppressions", load_suppressions),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            undecodable_path = Path(tmp_dir) / "undecodable.json"
+            undecodable_path.write_bytes(b"\xff\xfe not utf-8 \x00")
+            readable_path = Path(tmp_dir) / "readable.json"
+            readable_path.write_text("{}", encoding="utf-8")
+
+            for label, loader in loaders:
+                with self.subTest(label=label, case="directory"):
+                    with self.assertRaises(FindingFilterLoadError) as context:
+                        loader(Path(tmp_dir))
+
+                    self.assertIn("directory", str(context.exception))
+
+                with self.subTest(label=label, case="undecodable"):
+                    with self.assertRaises(FindingFilterLoadError) as context:
+                        loader(undecodable_path)
+
+                    self.assertIn("decode", str(context.exception))
+
+                with self.subTest(label=label, case="unreadable"):
+                    # Permission failures are mocked so the test is reliable even
+                    # when running as root, where chmod-based restrictions have no effect.
+                    with (
+                        mock.patch.object(Path, "read_text", side_effect=PermissionError("denied")),
+                        self.assertRaises(FindingFilterLoadError) as context,
+                    ):
+                        loader(readable_path)
+
+                    self.assertIn("denied", str(context.exception))
 
     def test_cli_auto_discovers_config_and_applies_fail_on_and_severity_overrides(self) -> None:
         stderr_buffer = io.StringIO()

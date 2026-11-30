@@ -4,6 +4,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tfstride.config import CONFIG_FILENAME, ProjectConfigLoadError, load_project_config
 from tfstride.coverage_policy import CoverageCheck
@@ -119,6 +120,38 @@ class ProjectConfigTests(unittest.TestCase):
                     load_project_config(path=config_path)
 
                 self.assertIn(expected_message, str(context.exception))
+
+    def test_load_project_config_rejects_directory_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with self.assertRaises(ProjectConfigLoadError) as context:
+                load_project_config(path=Path(tmp_dir))
+
+        self.assertIn("not found", str(context.exception))
+
+    def test_load_project_config_rejects_undecodable_config_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            config_path = Path(tmp_dir) / CONFIG_FILENAME
+            config_path.write_bytes(b"\xff\xfe not utf-8 \x00")
+
+            with self.assertRaises(ProjectConfigLoadError) as context:
+                load_project_config(path=config_path)
+
+        self.assertIn("decode", str(context.exception))
+
+    def test_load_project_config_rejects_unreadable_config_file(self) -> None:
+        # Permission failures are mocked so the test is reliable even when
+        # running as root, where chmod-based restrictions have no effect.
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            config_path = Path(tmp_dir) / CONFIG_FILENAME
+            config_path.write_text('title = "Unreadable"\n', encoding="utf-8")
+
+            with (
+                mock.patch.object(Path, "read_text", side_effect=PermissionError("denied")),
+                self.assertRaises(ProjectConfigLoadError) as context,
+            ):
+                load_project_config(path=config_path)
+
+        self.assertIn("denied", str(context.exception))
 
 
 if __name__ == "__main__":

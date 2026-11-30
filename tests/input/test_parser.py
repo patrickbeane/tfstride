@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tfstride.input.terraform_plan import TerraformPlanLoadError, load_terraform_plan
 
@@ -110,6 +111,38 @@ class TerraformPlanParserTests(unittest.TestCase):
                 load_terraform_plan(plan_path)
 
         self.assertIn("Failed to parse Terraform plan JSON", str(context.exception))
+
+    def test_parser_rejects_directory_plan_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with self.assertRaises(TerraformPlanLoadError) as context:
+                load_terraform_plan(Path(tmp_dir))
+
+        self.assertIn("directory", str(context.exception))
+
+    def test_parser_rejects_undecodable_plan_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            plan_path = Path(tmp_dir) / "plan.json"
+            plan_path.write_bytes(b"\xff\xfe not utf-8 \x00")
+
+            with self.assertRaises(TerraformPlanLoadError) as context:
+                load_terraform_plan(plan_path)
+
+        self.assertIn("decode", str(context.exception))
+
+    def test_parser_rejects_unreadable_plan_file(self) -> None:
+        # Permission failures are mocked so the test is reliable even when
+        # running as root, where chmod-based restrictions have no effect.
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            plan_path = Path(tmp_dir) / "plan.json"
+            plan_path.write_text("{}", encoding="utf-8")
+
+            with (
+                mock.patch.object(Path, "read_text", side_effect=PermissionError("denied")),
+                self.assertRaises(TerraformPlanLoadError) as context,
+            ):
+                load_terraform_plan(plan_path)
+
+        self.assertIn("denied", str(context.exception))
 
     def test_parser_rejects_non_plan_json_shape(self) -> None:
         payload = {"planned_values": {"root_module": {"resources": []}}}
