@@ -12,6 +12,10 @@ from tfstride.models import AnalysisResult, FilterSummary, Finding, Severity
 
 BASELINE_FORMAT_VERSION = "1.0"
 SUPPRESSIONS_FORMAT_VERSION = "1.0"
+SUPPRESSION_SELECTOR_KEYS = frozenset({"fingerprint", "rule_id", "resource", "trust_boundary_id", "severity", "title"})
+# Selectors narrow a suppression, so an unrecognized key (for example a typo of
+# `resource`) would silently widen it. Reject anything outside this set.
+SUPPRESSION_ENTRY_KEYS = SUPPRESSION_SELECTOR_KEYS | {"id", "reason"}
 
 
 class FindingFilterLoadError(ValueError):
@@ -179,6 +183,12 @@ def load_suppressions(path: str | Path) -> list[SuppressionRule]:
     for index, entry in enumerate(suppressions):
         if not isinstance(entry, dict):
             raise FindingFilterLoadError(f"Suppression at index {index} must be a JSON object: {path}")
+        unknown_keys = sorted(set(entry) - SUPPRESSION_ENTRY_KEYS)
+        if unknown_keys:
+            raise FindingFilterLoadError(
+                f"Suppression at index {index} has unknown key(s) {', '.join(f'`{key}`' for key in unknown_keys)}; "
+                f"allowed keys are {', '.join(f'`{key}`' for key in sorted(SUPPRESSION_ENTRY_KEYS))}: {path}"
+            )
         reason = entry.get("reason")
         if not isinstance(reason, str) or not reason.strip():
             raise FindingFilterLoadError(f"Suppression at index {index} is missing a non-empty `reason`: {path}")

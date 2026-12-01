@@ -694,6 +694,47 @@ class CliTests(unittest.TestCase):
         self.assertIn("Input error:", stderr_buffer.getvalue())
         self.assertIn("must define at least one selector", stderr_buffer.getvalue())
 
+    def test_cli_rejects_suppression_with_misspelled_selector_instead_of_widening_it(self) -> None:
+        # `resouce` would otherwise be ignored, leaving a rule-wide suppression that
+        # silently hides the rule's findings on every resource from the policy gate.
+        stdout_buffer = io.StringIO()
+        stderr_buffer = io.StringIO()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            suppressions_path = Path(tmp_dir) / "suppressions.json"
+            suppressions_path.write_text(
+                json.dumps(
+                    {
+                        "version": "1.0",
+                        "suppressions": [
+                            {
+                                "rule_id": "aws-database-permissive-ingress",
+                                "resouce": "aws_db_instance.app",
+                                "reason": "Only this database is accepted.",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with redirect_stdout(stdout_buffer), redirect_stderr(stderr_buffer):
+                exit_code = main(
+                    [
+                        str(FIXTURE_PATH),
+                        "--quiet",
+                        "--fail-on",
+                        "low",
+                        "--suppressions",
+                        str(suppressions_path),
+                    ]
+                )
+
+        self.assertEqual(exit_code, INPUT_ERROR_EXIT_CODE)
+        self.assertEqual("", stdout_buffer.getvalue())
+        self.assertIn("Input error:", stderr_buffer.getvalue())
+        self.assertIn("unknown key(s) `resouce`", stderr_buffer.getvalue())
+
     def test_cli_rejects_directory_and_undecodable_plans_with_input_error_exit_code(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             undecodable_plan_path = Path(tmp_dir) / "plan.json"
@@ -810,6 +851,50 @@ class CliTests(unittest.TestCase):
 
                     self.assertEqual(len(suppressions), 1)
                     self.assertEqual(suppressions[0].rule_id, "aws-iam-wildcard-permissions")
+
+    def test_load_suppressions_accepts_every_documented_entry_key(self) -> None:
+        entry = {
+            "id": "accept-all-selectors",
+            "reason": "accepted",
+            "fingerprint": "sha256:one",
+            "rule_id": "aws-iam-wildcard-permissions",
+            "resource": "aws_iam_role.app",
+            "trust_boundary_id": "boundary-1",
+            "severity": "high",
+            "title": "Some title",
+        }
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            suppressions_path = Path(tmp_dir) / "suppressions.json"
+            suppressions_path.write_text(json.dumps({"suppressions": [entry]}), encoding="utf-8")
+
+            suppressions = load_suppressions(suppressions_path)
+
+        self.assertEqual(len(suppressions), 1)
+        self.assertEqual(suppressions[0].suppression_id, "accept-all-selectors")
+        self.assertEqual(suppressions[0].resource, "aws_iam_role.app")
+
+    def test_load_suppressions_rejects_unknown_entry_keys(self) -> None:
+        entries = (
+            ({"rule_id": "aws-iam-wildcard-permissions", "resouce": "aws_iam_role.app", "reason": "x"}, "`resouce`"),
+            (
+                {"rule_id": "aws-iam-wildcard-permissions", "fingerprints": ["sha256:one"], "reason": "x"},
+                "`fingerprints`",
+            ),
+            ({"rule_id": "aws-iam-wildcard-permissions", "expires": "2027-01-01", "reason": "x"}, "`expires`"),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            for index, (entry, expected_key) in enumerate(entries):
+                with self.subTest(entry=entry):
+                    suppressions_path = Path(tmp_dir) / f"suppressions-{index}.json"
+                    suppressions_path.write_text(json.dumps({"suppressions": [entry]}), encoding="utf-8")
+
+                    with self.assertRaises(FindingFilterLoadError) as context:
+                        load_suppressions(suppressions_path)
+
+                    self.assertIn("Suppression at index 0 has unknown key(s)", str(context.exception))
+                    self.assertIn(expected_key, str(context.exception))
 
     def test_filter_loaders_reject_unsupported_format_versions(self) -> None:
         payloads = [
