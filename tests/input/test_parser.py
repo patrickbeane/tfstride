@@ -102,6 +102,58 @@ class TerraformPlanParserTests(unittest.TestCase):
         )
         self.assertTrue(plan.resources[0].has_plan_time_unknown_values)
 
+    def test_parser_ignores_deposed_object_changes_when_collecting_unknown_values(self) -> None:
+        current_change = {
+            "address": "azurerm_storage_account.logs",
+            "change": {"actions": ["create"], "after_unknown": {"public_network_access_enabled": True}},
+        }
+        deposed_change = {
+            "address": "azurerm_storage_account.logs",
+            "deposed": "00000001",
+            "change": {"actions": ["delete"], "after": None, "after_unknown": {}},
+        }
+        # Terraform lists the current object first, but the result must not depend on order.
+        for resource_changes in ([current_change, deposed_change], [deposed_change, current_change]):
+            with self.subTest(order=[change.get("deposed", "current") for change in resource_changes]):
+                payload = {
+                    "terraform_version": "1.8.5",
+                    "planned_values": {
+                        "root_module": {
+                            "resources": [
+                                {
+                                    "address": "azurerm_storage_account.logs",
+                                    "mode": "managed",
+                                    "type": "azurerm_storage_account",
+                                    "name": "logs",
+                                    "provider_name": "registry.terraform.io/hashicorp/azurerm",
+                                    "values": {},
+                                }
+                            ]
+                        }
+                    },
+                    "resource_changes": resource_changes,
+                }
+                with tempfile.TemporaryDirectory() as tmp_dir:
+                    plan_path = Path(tmp_dir) / "plan.json"
+                    plan_path.write_text(json.dumps(payload), encoding="utf-8")
+                    plan = load_terraform_plan(plan_path)
+
+                self.assertEqual(plan.resources[0].unknown_values, {"public_network_access_enabled": True})
+                self.assertTrue(plan.resources[0].has_plan_time_unknown_values)
+
+    def test_parser_rejects_non_string_deposed_key(self) -> None:
+        payload = _minimal_plan_payload(
+            resource_changes=[{"address": "azurerm_storage_account.logs", "deposed": 1, "change": {}}]
+        )
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            plan_path = Path(tmp_dir) / "plan.json"
+            plan_path.write_text(json.dumps(payload), encoding="utf-8")
+
+            with self.assertRaises(TerraformPlanLoadError) as context:
+                load_terraform_plan(plan_path)
+
+        self.assertIn("`resource_changes[0].deposed` must be a string", str(context.exception))
+
     def test_parser_rejects_invalid_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             plan_path = Path(tmp_dir) / "plan.json"

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
 from collections import Counter
+from pathlib import Path
 
 from tests.integration.analysis_support import (
     AZURE_SAFE_FIXTURE_PATH,
@@ -103,6 +106,43 @@ class AzureStorageAnalysisIntegrationTests(unittest.TestCase):
         self.assertEqual(
             container_evidence["unknown_storage_posture"],
             ["container_access_type is unknown after planning"],
+        )
+
+    def test_deposed_objects_do_not_erase_unknown_storage_posture(self) -> None:
+        # A deposed object left by an interrupted create_before_destroy replacement
+        # shares its address with the current object. Its empty after_unknown must
+        # not turn the current object's unknown posture into provider defaults.
+        payload = json.loads(AZURE_STORAGE_UNKNOWN_FIXTURE_PATH.read_text(encoding="utf-8"))
+        resource_changes = []
+        for change in payload["resource_changes"]:
+            resource_changes.append(change)
+            resource_changes.append(
+                {
+                    **{key: value for key, value in change.items() if key != "change"},
+                    "deposed": "00000001",
+                    "change": {"actions": ["delete"], "before": {}, "after": None, "after_unknown": {}},
+                }
+            )
+        payload["resource_changes"] = resource_changes
+
+        expected = TfStride().analyze_plan(AZURE_STORAGE_UNKNOWN_FIXTURE_PATH)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            plan_path = Path(tmp_dir) / "plan.json"
+            plan_path.write_text(json.dumps(payload), encoding="utf-8")
+            result = TfStride().analyze_plan(plan_path)
+
+        self.assertEqual(result.inventory.plan_time_unknown_resources, 3)
+        self.assertEqual(
+            result.inventory.plan_time_unknown_resources,
+            expected.inventory.plan_time_unknown_resources,
+        )
+        self.assertEqual(
+            [finding.rule_id for finding in result.findings],
+            [finding.rule_id for finding in expected.findings],
+        )
+        self.assertEqual(
+            [observation.observation_id for observation in result.observations],
+            [observation.observation_id for observation in expected.observations],
         )
 
     def test_azure_storage_reports_are_deterministic(self) -> None:

@@ -190,6 +190,15 @@ def _collect_unknown_values_by_address(
         address = raw_change.get("address")
         if not isinstance(address, str) or not address.strip():
             raise TerraformPlanLoadError(f"`{change_path}.address` must be a non-empty string in {plan_path}")
+        deposed = raw_change.get("deposed")
+        if deposed is not None and not isinstance(deposed, str):
+            raise TerraformPlanLoadError(f"`{change_path}.deposed` must be a string in {plan_path}")
+        if deposed:
+            # A deposed object (left in state by an interrupted create_before_destroy
+            # replacement) shares its address with the current object but is only
+            # being destroyed. Its empty `after_unknown` must not overwrite the
+            # current object's unknown values, which planned_values omits.
+            continue
         change = raw_change.get("change", {})
         if change is None:
             change = {}
