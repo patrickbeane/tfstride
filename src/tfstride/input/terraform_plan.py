@@ -91,6 +91,22 @@ def _validate_plan_status(payload: dict[str, Any], plan_path: Path) -> None:
                 "fix the planning errors and regenerate the plan"
             )
 
+    # Terraform sets `complete: false` when the plan does not cover every resource
+    # instance in configuration and state, for example under `-target` or when
+    # changes are deferred. Resources left out of planned_values cannot take part in
+    # trust-path analysis, so findings from such a plan can silently miss exposure.
+    # `applyable: false` alone only means "no changes" and is deliberately accepted.
+    if "complete" in payload:
+        complete = payload["complete"]
+        if not isinstance(complete, bool):
+            raise TerraformPlanLoadError(f"Terraform plan `complete` must be a boolean in {plan_path}")
+        if not complete:
+            raise TerraformPlanLoadError(
+                f"Terraform plan in {plan_path} is marked incomplete (`complete: false`), so it does not cover "
+                "every resource in configuration and state; regenerate it without `-target` and without "
+                "deferred changes"
+            )
+
 
 def _is_supported_format_version(value: object) -> bool:
     if not isinstance(value, str):

@@ -654,6 +654,7 @@ class CliTests(unittest.TestCase):
     def test_cli_rejects_errored_and_unsupported_plans_with_input_error_exit_code(self) -> None:
         cases = (
             ({"errored": True}, "errored"),
+            ({"complete": False}, "incomplete"),
             ({"format_version": "99.0"}, "format_version"),
         )
         for extra, expected_message in cases:

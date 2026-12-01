@@ -242,6 +242,47 @@ class TerraformPlanParserTests(unittest.TestCase):
 
                 self.assertIn("`errored` must be a boolean", str(context.exception))
 
+    def test_parser_rejects_incomplete_plans(self) -> None:
+        # e.g. `terraform plan -target=...` or a plan with deferred changes; applyable
+        # does not make an incomplete plan safe to gate on.
+        for extra in ({"complete": False}, {"complete": False, "applyable": True}):
+            with self.subTest(extra=extra):
+                payload = _minimal_plan_payload(**extra)
+                with tempfile.TemporaryDirectory() as tmp_dir:
+                    plan_path = Path(tmp_dir) / "plan.json"
+                    plan_path.write_text(json.dumps(payload), encoding="utf-8")
+
+                    with self.assertRaises(TerraformPlanLoadError) as context:
+                        load_terraform_plan(plan_path)
+
+                self.assertIn("marked incomplete (`complete: false`)", str(context.exception))
+
+    def test_parser_accepts_complete_missing_flag_and_no_change_plans(self) -> None:
+        # `applyable: false` without `errored` means the plan found no changes, which is a
+        # legitimate input describing the full desired state.
+        for extra in ({}, {"complete": True}, {"complete": True, "applyable": False, "errored": False}):
+            with self.subTest(extra=extra):
+                payload = _minimal_plan_payload(**extra)
+                with tempfile.TemporaryDirectory() as tmp_dir:
+                    plan_path = Path(tmp_dir) / "plan.json"
+                    plan_path.write_text(json.dumps(payload), encoding="utf-8")
+                    plan = load_terraform_plan(plan_path)
+
+                self.assertEqual(plan.resources, [])
+
+    def test_parser_rejects_malformed_complete_flag(self) -> None:
+        for value in ("false", 0, None):
+            with self.subTest(value=value):
+                payload = _minimal_plan_payload(complete=value)
+                with tempfile.TemporaryDirectory() as tmp_dir:
+                    plan_path = Path(tmp_dir) / "plan.json"
+                    plan_path.write_text(json.dumps(payload), encoding="utf-8")
+
+                    with self.assertRaises(TerraformPlanLoadError) as context:
+                        load_terraform_plan(plan_path)
+
+                self.assertIn("`complete` must be a boolean", str(context.exception))
+
     def test_parser_accepts_supported_and_missing_format_versions(self) -> None:
         for extra in ({}, {"format_version": "1.0"}, {"format_version": "1.2"}, {"format_version": "1.99"}):
             with self.subTest(extra=extra):
