@@ -180,7 +180,7 @@ Top-level JSON sections include:
 
 ## Suppressions, Baselines, and Config
 
-Suppressions are explicit, reviewable exceptions. Each entry needs a `reason`, may set an `id`, and must include at least one selector: `rule_id`, `resource`, `trust_boundary_id`, `severity`, `title`, or `fingerprint`. A finding is suppressed only when it matches every selector in the entry. Any other key is rejected as an input error, so a misspelled selector can't silently widen a suppression.
+Suppressions are explicit, reviewable exceptions. Each entry needs a `reason`, may set an `id`, and must include at least one selector: `rule_id`, `resource`, `trust_boundary_id`, `severity`, `title`, or `fingerprint`. A finding is suppressed only when it matches every selector in the entry. Any other key is rejected as an input error, so a misspelled selector can't silently widen a suppression. A `rule_id` must name a registered rule (see `tfstride --list-rules`), which catches typos and suppressions left behind by renamed or removed rules.
 
 Example suppression file:
 

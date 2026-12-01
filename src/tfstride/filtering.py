@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from tfstride import __version__
+from tfstride.analysis.rule_registry import default_rule_registry
 from tfstride.models import AnalysisResult, FilterSummary, Finding, Severity
 
 BASELINE_FORMAT_VERSION = "1.0"
@@ -179,6 +180,7 @@ def load_suppressions(path: str | Path) -> list[SuppressionRule]:
     if not isinstance(suppressions, list):
         raise FindingFilterLoadError(f"Suppressions file must contain a `suppressions` array: {path}")
 
+    known_rule_ids = default_rule_registry().known_rule_ids()
     parsed: list[SuppressionRule] = []
     for index, entry in enumerate(suppressions):
         if not isinstance(entry, dict):
@@ -213,6 +215,12 @@ def load_suppressions(path: str | Path) -> list[SuppressionRule]:
             severity=parsed_severity,
             title=_as_optional_string(entry.get("title")),
         )
+        if rule.rule_id is not None and rule.rule_id not in known_rule_ids:
+            # A suppression for a rule that does not exist (a typo, or a rule that was
+            # renamed or removed) can never match, so the exception it documents is stale.
+            raise FindingFilterLoadError(
+                f"Suppression at index {index} references unknown rule ID `{rule.rule_id}`: {path}"
+            )
         if not any(
             (
                 rule.fingerprint,

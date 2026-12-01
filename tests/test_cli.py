@@ -896,6 +896,64 @@ class CliTests(unittest.TestCase):
                     self.assertIn("Suppression at index 0 has unknown key(s)", str(context.exception))
                     self.assertIn(expected_key, str(context.exception))
 
+    def test_load_suppressions_rejects_unknown_rule_ids(self) -> None:
+        payload = {
+            "suppressions": [
+                {"rule_id": "aws-iam-wildcard-permissions", "reason": "accepted"},
+                {"rule_id": "aws-iam-wildcard-permission", "reason": "typo of a real rule"},
+            ]
+        }
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            suppressions_path = Path(tmp_dir) / "suppressions.json"
+            suppressions_path.write_text(json.dumps(payload), encoding="utf-8")
+
+            with self.assertRaises(FindingFilterLoadError) as context:
+                load_suppressions(suppressions_path)
+
+        self.assertIn(
+            "Suppression at index 1 references unknown rule ID `aws-iam-wildcard-permission`",
+            str(context.exception),
+        )
+
+    def test_load_suppressions_accepts_rule_ids_from_any_provider(self) -> None:
+        # One suppressions file may be shared across AWS, GCP, and Azure plans.
+        payload = {
+            "suppressions": [
+                {"rule_id": "aws-iam-wildcard-permissions", "reason": "accepted"},
+                {"rule_id": "gcp-pubsub-public-access", "reason": "accepted"},
+            ]
+        }
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            suppressions_path = Path(tmp_dir) / "suppressions.json"
+            suppressions_path.write_text(json.dumps(payload), encoding="utf-8")
+
+            suppressions = load_suppressions(suppressions_path)
+
+        self.assertEqual(
+            [suppression.rule_id for suppression in suppressions],
+            ["aws-iam-wildcard-permissions", "gcp-pubsub-public-access"],
+        )
+
+    def test_cli_rejects_suppression_for_unknown_rule_id_with_input_error_exit_code(self) -> None:
+        stdout_buffer = io.StringIO()
+        stderr_buffer = io.StringIO()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            suppressions_path = Path(tmp_dir) / "suppressions.json"
+            suppressions_path.write_text(
+                json.dumps({"suppressions": [{"rule_id": "aws-no-such-rule", "reason": "stale"}]}),
+                encoding="utf-8",
+            )
+
+            with redirect_stdout(stdout_buffer), redirect_stderr(stderr_buffer):
+                exit_code = main([str(FIXTURE_PATH), "--quiet", "--suppressions", str(suppressions_path)])
+
+        self.assertEqual(exit_code, INPUT_ERROR_EXIT_CODE)
+        self.assertEqual("", stdout_buffer.getvalue())
+        self.assertIn("unknown rule ID `aws-no-such-rule`", stderr_buffer.getvalue())
+
     def test_filter_loaders_reject_unsupported_format_versions(self) -> None:
         payloads = [
             ("baseline", {"version": "2.0", "findings": []}, load_baseline_fingerprints),
