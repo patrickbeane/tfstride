@@ -596,6 +596,7 @@ class ResourceInventory:
     resources: Sequence[NormalizedResource]
     unsupported_resources: list[str] = field(default_factory=list)
     plan_time_unknown_resources: int = 0
+    other_provider_resource_counts: dict[str, int] = field(default_factory=dict)
     _metadata: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
     if not TYPE_CHECKING:
         # InitVar lets replace() forward metadata without adding a stored field.
@@ -614,11 +615,13 @@ class ResourceInventory:
         unsupported_resources: list[str] | None = None,
         plan_time_unknown_resources: int = 0,
         metadata: Mapping[_MetadataKey, Any] | None = None,
+        other_provider_resource_counts: Mapping[str, int] | None = None,
     ) -> None:
         self.provider = provider
         self.resources = resources
         self.unsupported_resources = [] if unsupported_resources is None else unsupported_resources
         self.plan_time_unknown_resources = plan_time_unknown_resources
+        self.other_provider_resource_counts = dict(sorted((other_provider_resource_counts or {}).items()))
         self._metadata = _normalized_metadata(metadata)
         self._indexed_identity_sealed = False
         self._build_resource_indexes()
@@ -761,6 +764,9 @@ class ResourceCoverage:
     unsupported_resources: int = 0
     plan_time_unknown_resources: int = 0
     unsupported_resource_types: dict[str, int] = field(default_factory=dict)
+    # Resources owned by other registered providers, which an explicit provider
+    # selection leaves out of this run entirely (not counted as unsupported).
+    other_provider_resources: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(slots=True)

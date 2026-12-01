@@ -41,6 +41,7 @@ def _build_resource_coverage(inventory: ResourceInventory) -> ResourceCoverage:
         unsupported_resources=len(inventory.unsupported_resources),
         plan_time_unknown_resources=inventory.plan_time_unknown_resources,
         unsupported_resource_types=inventory.get_metadata_field(InventoryMetadata.UNSUPPORTED_RESOURCE_TYPES),
+        other_provider_resources=dict(inventory.other_provider_resource_counts),
     )
 
 

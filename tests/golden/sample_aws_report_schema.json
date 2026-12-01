@@ -57,7 +57,8 @@
     "normalized_resources",
     "unsupported_resources",
     "plan_time_unknown_resources",
-    "unsupported_resource_types"
+    "unsupported_resource_types",
+    "other_provider_resources"
   ],
   "analysis_coverage.rules": [
     "registered_rule_count",

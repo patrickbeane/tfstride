@@ -45,6 +45,7 @@ class ResourceCoveragePayload(TypedDict):
     unsupported_resources: int
     plan_time_unknown_resources: int
     unsupported_resource_types: dict[str, int]
+    other_provider_resources: dict[str, int]
 
 
 class RuleCoveragePayload(TypedDict):

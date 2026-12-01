@@ -35,7 +35,8 @@
       "plan_time_unknown_resources": 0,
       "unsupported_resource_types": {
         "aws_cloudwatch_log_group": 1
-      }
+      },
+      "other_provider_resources": {}
     },
     "rules": {
       "registered_rule_count": 104,

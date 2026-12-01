@@ -476,6 +476,68 @@ class CliTests(unittest.TestCase):
             "values": {},
         }
 
+    @staticmethod
+    def _provider_resource(resource_type: str, provider: str) -> dict[str, object]:
+        return {
+            "address": f"{resource_type}.x",
+            "mode": "managed",
+            "type": resource_type,
+            "name": "x",
+            "provider_name": f"registry.terraform.io/hashicorp/{provider}",
+            "values": {},
+        }
+
+    def _mixed_plan_resources(self) -> list[dict[str, object]]:
+        return [
+            self._provider_resource("aws_s3_bucket", "aws"),
+            self._provider_resource("google_storage_bucket", "google"),
+            self._provider_resource("google_pubsub_topic", "google"),
+        ]
+
+    def test_cli_warns_when_explicit_provider_skips_other_provider_resources(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            json_path = Path(tmp_dir) / "report.json"
+            markdown_path = Path(tmp_dir) / "report.md"
+            exit_code, stderr = self._run_with_plan(
+                self._mixed_plan_resources(),
+                "--provider",
+                "aws",
+                "--json-output",
+                str(json_path),
+                "--output",
+                str(markdown_path),
+            )
+            payload = json.loads(json_path.read_text(encoding="utf-8"))
+            markdown = markdown_path.read_text(encoding="utf-8")
+
+        self.assertEqual(exit_code, 0)
+        self.assertIn("Warning: plan contains resources for other providers", stderr)
+        self.assertIn("`aws` run (2 gcp)", stderr)
+        self.assertEqual(payload["analysis_coverage"]["resources"]["other_provider_resources"], {"gcp": 2})
+        self.assertIn("> **Warning:** 2 `gcp` resource(s) in this plan belong to other providers", markdown)
+        self.assertIn("- Other-provider resources not analyzed in this run:\n  - `gcp`: `2`", markdown)
+
+    def test_cli_unsupported_resources_gate_ignores_other_provider_resources(self) -> None:
+        exit_code, stderr = self._run_with_plan(
+            self._mixed_plan_resources(), "--provider", "aws", "--fail-on-coverage", "unsupported-resources"
+        )
+
+        self.assertEqual(exit_code, 0)
+        self.assertNotIn("Coverage gate failed", stderr)
+
+    def test_cli_does_not_warn_for_single_provider_or_non_cloud_resources(self) -> None:
+        resources = [
+            self._provider_resource("aws_s3_bucket", "aws"),
+            self._provider_resource("kubernetes_namespace", "kubernetes"),
+            self._provider_resource("random_id", "random"),
+        ]
+        for args in ((), ("--provider", "aws")):
+            with self.subTest(args=args):
+                exit_code, stderr = self._run_with_plan(resources, *args)
+
+                self.assertEqual(exit_code, 0)
+                self.assertEqual("", stderr)
+
     def test_cli_coverage_gate_is_off_by_default(self) -> None:
         exit_code, stderr = self._run_with_plan([self._unsupported_resource()], "--fail-on", "high")
 

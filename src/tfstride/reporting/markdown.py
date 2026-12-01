@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 
 from tfstride.models import AnalysisResult, Finding, Severity
 from tfstride.reporting.operation_gaps import render_operation_gaps
@@ -34,6 +35,18 @@ def render_markdown(result: AnalysisResult) -> str:
         ),
         "",
     ]
+    other_provider_resources = result.analysis_coverage.resources.other_provider_resources
+    if other_provider_resources:
+        lines.extend(
+            [
+                (
+                    f"> **Warning:** {_other_provider_resource_summary(other_provider_resources)} in this plan "
+                    f"belong to other providers and were not analyzed in this `{result.inventory.provider}` run. "
+                    "Run tfstride once per provider to cover them."
+                ),
+                "",
+            ]
+        )
 
     filter_summary = result.filter_summary
     suppressed_count = filter_summary["suppressed_findings"] if filter_summary else 0
@@ -189,6 +202,11 @@ def _render_analysis_coverage(result: AnalysisResult) -> list[str]:
         f"- Recorded unresolved modeled references: `{coverage.references.unresolved_reference_count}`",
     ]
 
+    if coverage.resources.other_provider_resources:
+        lines.append("- Other-provider resources not analyzed in this run:")
+        for provider_name, count in sorted(coverage.resources.other_provider_resources.items()):
+            lines.append(f"  - `{provider_name}`: `{count}`")
+
     if coverage.resources.unsupported_resource_types:
         lines.append("- Unsupported resource types:")
         for resource_type, count in sorted(coverage.resources.unsupported_resource_types.items()):
@@ -239,3 +257,7 @@ def _format_severity_reasoning(finding: Finding) -> str:
     if reasoning.computed_severity and reasoning.computed_severity != reasoning.severity:
         summary += f" (computed as {reasoning.computed_severity.value}, overridden by config)"
     return summary
+
+
+def _other_provider_resource_summary(counts: Mapping[str, int]) -> str:
+    return ", ".join(f"{count} `{provider}` resource(s)" for provider, count in sorted(counts.items()))

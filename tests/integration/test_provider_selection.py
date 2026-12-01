@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -531,6 +533,58 @@ class ProviderSelectionIntegrationTests(TFSIntegrationTestCase):
 
         with self.assertRaises(ProviderSelectionError):
             self._analyze_payload(payload)
+
+    def test_explicit_provider_counts_resources_owned_by_other_providers(self) -> None:
+        resources = [
+            {
+                "address": "aws_instance.web",
+                "mode": "managed",
+                "type": "aws_instance",
+                "name": "web",
+                "provider_name": "registry.terraform.io/hashicorp/aws",
+                "values": {},
+            },
+            {
+                "address": "google_storage_bucket.logs",
+                "mode": "managed",
+                "type": "google_storage_bucket",
+                "name": "logs",
+                "provider_name": "registry.terraform.io/hashicorp/google",
+                "values": {},
+            },
+            {
+                "address": "azurerm_storage_account.main",
+                "mode": "managed",
+                "type": "azurerm_storage_account",
+                "name": "main",
+                "provider_name": "registry.terraform.io/hashicorp/azurerm",
+                "values": {},
+            },
+        ]
+        payload = {"terraform_version": "1.8.5", "planned_values": {"root_module": {"resources": resources}}}
+        expected = {
+            "aws": {"azure": 1, "gcp": 1},
+            "gcp": {"aws": 1, "azure": 1},
+            "azure": {"aws": 1, "gcp": 1},
+        }
+
+        for provider, other_providers in expected.items():
+            with self.subTest(provider=provider):
+                with tempfile.TemporaryDirectory() as tmp_dir:
+                    plan_path = Path(tmp_dir) / "plan.json"
+                    plan_path.write_text(json.dumps(payload), encoding="utf-8")
+                    result = TfStride(provider=provider).analyze_plan(plan_path)
+
+                self.assertEqual(result.inventory.provider, provider)
+                self.assertEqual(result.analysis_coverage.resources.other_provider_resources, other_providers)
+                self.assertEqual(result.analysis_coverage.resources.unsupported_resource_types, {})
+
+    def test_single_provider_plans_report_no_other_provider_resources(self) -> None:
+        for fixture_path in (FIXTURE_PATH, GCP_FIXTURE_PATH, AZURE_FIXTURE_PATH):
+            with self.subTest(fixture=fixture_path.name):
+                result = TfStride().analyze_plan(fixture_path)
+
+                self.assertEqual(result.analysis_coverage.resources.other_provider_resources, {})
 
     def test_tfs_exposes_read_only_configuration_without_public_rule_engine(self) -> None:
         registry = ProviderRegistry()

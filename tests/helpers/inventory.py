@@ -18,6 +18,7 @@ def inventory_with_resources(
         unsupported_resources=list(inventory.unsupported_resources),
         plan_time_unknown_resources=inventory.plan_time_unknown_resources,
         metadata=inventory.metadata_snapshot(),
+        other_provider_resource_counts=inventory.other_provider_resource_counts,
     )
 
 

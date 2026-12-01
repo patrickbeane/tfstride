@@ -173,6 +173,16 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"Input error: {exc}\n")
         return INPUT_ERROR_EXIT_CODE
 
+    other_provider_resources = result.analysis_coverage.resources.other_provider_resources
+    if other_provider_resources:
+        # Analyzing one provider of a mixed plan is supported, but a gate that only
+        # runs for one provider would otherwise pass without ever seeing the rest.
+        listed = ", ".join(f"{count} {provider}" for provider, count in sorted(other_provider_resources.items()))
+        sys.stderr.write(
+            f"Warning: plan contains resources for other providers that were not analyzed in this "
+            f"`{result.inventory.provider}` run ({listed}); run tfstride once per provider to cover them.\n"
+        )
+
     report = render_markdown(result)
     json_report = render_json(result) if args.json_output else None
     sarif_report = render_sarif(result) if args.sarif_output else None

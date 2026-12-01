@@ -109,6 +109,7 @@ def _serialize_analysis_coverage(result: AnalysisResult) -> AnalysisCoveragePayl
             "unsupported_resources": coverage.resources.unsupported_resources,
             "plan_time_unknown_resources": coverage.resources.plan_time_unknown_resources,
             "unsupported_resource_types": dict(sorted(coverage.resources.unsupported_resource_types.items())),
+            "other_provider_resources": dict(sorted(coverage.resources.other_provider_resources.items())),
         },
         "rules": {
             "registered_rule_count": coverage.rules.registered_rule_count,

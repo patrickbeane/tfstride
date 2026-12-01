@@ -70,9 +70,27 @@ class ProviderRegistry:
         }
 
     def normalize(self, provider: str, resources: list[TerraformResource]) -> ResourceInventory:
-        inventory = self.get(provider).normalize(resources)
+        normalizer = self.get(provider)
+        inventory = normalizer.normalize(resources)
         inventory.plan_time_unknown_resources = sum(resource.has_plan_time_unknown_values for resource in resources)
+        inventory.other_provider_resource_counts = self._other_provider_resource_counts(normalizer, resources)
         return inventory
+
+    def _other_provider_resource_counts(
+        self,
+        selected: ProviderNormalizer,
+        resources: list[TerraformResource],
+    ) -> dict[str, int]:
+        # A selected provider only normalizes the resources it owns. Count what other
+        # registered providers would own so the skipped resources stay visible
+        # instead of silently vanishing from the analysis and its coverage.
+        unowned = [resource for resource in resources if not selected.owns_resource(resource)]
+        counts = {
+            provider: sum(1 for resource in unowned if normalizer.owns_resource(resource))
+            for provider, normalizer in self._normalizers.items()
+            if normalizer is not selected
+        }
+        return {provider: count for provider, count in sorted(counts.items()) if count}
 
     def normalize_detected(
         self,
