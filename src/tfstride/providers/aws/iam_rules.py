@@ -10,10 +10,13 @@ from tfstride.analysis.finding_helpers import (
 from tfstride.analysis.resource_concepts import IAM_POLICY_RESOURCE_TYPES, WORKLOAD_RESOURCE_TYPES
 from tfstride.analysis.role_helpers import resolve_workload_role
 from tfstride.analysis.rule_definitions import RuleEvaluationContext
+from tfstride.analysis.undecided import unknown_input_evidence
 from tfstride.models import (
     BoundaryType,
     Finding,
     IAMPolicyStatement,
+    NormalizedResource,
+    Severity,
 )
 from tfstride.providers.aws.resource_facts import aws_facts
 
@@ -111,9 +114,21 @@ class AwsIamRuleDetectors:
             if role is None:
                 continue
             sensitive_actions = _sensitive_actions(role.policy_statements)
-            if not sensitive_actions:
-                continue
             boundary = context.boundary_index.get((BoundaryType.CONTROL_TO_WORKLOAD, role.address, workload.address))
+            if not sensitive_actions:
+                unknown_inputs = aws_facts(role).iam_policy_unknown_inputs
+                if unknown_inputs:
+                    finding = self._unknown_role_policy_finding(
+                        context,
+                        rule_id,
+                        workload=workload,
+                        role=role,
+                        trust_boundary_id=boundary.identifier if boundary else None,
+                        unknown_inputs=unknown_inputs,
+                    )
+                    if finding is not None:
+                        findings.append(finding)
+                continue
             severity_reasoning = build_severity_reasoning(
                 internet_exposure=workload.public_exposure,
                 privilege_breadth=2 if "*" in sensitive_actions or "s3:*" in sensitive_actions else 1,
@@ -149,6 +164,55 @@ class AwsIamRuleDetectors:
                 )
             )
         return findings
+
+    def _unknown_role_policy_finding(
+        self,
+        context: RuleEvaluationContext,
+        rule_id: str,
+        *,
+        workload: NormalizedResource,
+        role: NormalizedResource,
+        trust_boundary_id: str | None,
+        unknown_inputs: list[str],
+    ) -> Finding | None:
+        """Fail closed on a workload-to-role path whose permission policy is unknown.
+
+        The workload and its role are established; only the policy is open. Score the
+        path as if the unknown policy granted every action. If that worst case is high,
+        report the finding with `unknown_inputs` evidence. Otherwise record the rule as
+        undecided.
+        """
+        severity_reasoning = build_severity_reasoning(
+            internet_exposure=workload.public_exposure,
+            privilege_breadth=2,
+            data_sensitivity=1,
+            lateral_movement=1,
+            blast_radius=2,
+        )
+        if severity_reasoning.severity is not Severity.HIGH:
+            context.undecided.record(
+                rule_id=rule_id,
+                affected_resources=[workload.address, role.address],
+                unknown_inputs=unknown_inputs,
+            )
+            return None
+        return self._finding_factory.build(
+            rule_id=rule_id,
+            severity=severity_reasoning.severity,
+            affected_resources=[workload.address, role.address],
+            trust_boundary_id=trust_boundary_id,
+            rationale=(
+                f"{workload.display_name} runs with credentials from {role.display_name}, whose permission "
+                "policy is only known after apply. tfSTRIDE cannot rule out sensitive privileges such as "
+                "secret reads, decryption, or role chaining, so this path is reported at its worst-case "
+                "severity until the policy is known at plan time."
+            ),
+            evidence=collect_evidence(
+                unknown_input_evidence(unknown_inputs),
+                evidence_item("public_exposure_reasons", workload.public_exposure_reasons),
+            ),
+            severity_reasoning=severity_reasoning,
+        )
 
 
 def _sensitive_actions(statements: list[IAMPolicyStatement]) -> set[str]:

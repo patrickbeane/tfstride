@@ -5,10 +5,13 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
+from tests.helpers.paths import FIXTURES_DIR
+from tfstride.analysis.finding_helpers import build_severity_reasoning
 from tfstride.analysis.rule_registry import RulePolicy, default_rule_registry
 from tfstride.app import TfStride
-from tfstride.models import AnalysisResult, TerraformResource
+from tfstride.models import AnalysisResult, Severity, TerraformResource
 from tfstride.providers.aws.iam_normalizers import normalize_iam_policy, normalize_iam_role, normalize_iam_role_policy
 from tfstride.providers.aws.resource_facts import aws_facts
 
@@ -254,6 +257,76 @@ class AwsIamUnknownInputRuleTests(unittest.TestCase):
             )
 
         self.assertEqual(list(_undecided(result)), ["aws-role-trust-missing-narrowing-input-unknown"])
+
+
+LAMBDA_FIXTURE = FIXTURES_DIR / "aws" / "sample_aws_lambda_deploy_role_plan.json"
+SENSITIVE_RULE = "aws-workload-role-sensitive-permissions"
+
+
+def _lambda_plan_with_unknown_role_policy() -> dict[str, Any]:
+    payload = json.loads(LAMBDA_FIXTURE.read_text(encoding="utf-8"))
+    role = next(
+        item
+        for item in payload["planned_values"]["root_module"]["resources"]
+        if item["address"] == "aws_iam_role.deployer"
+    )
+    for block in role["values"]["inline_policy"]:
+        block.pop("policy")
+    payload.setdefault("resource_changes", []).append(
+        {
+            "address": "aws_iam_role.deployer",
+            "change": {
+                "actions": ["create"],
+                "after_unknown": {"inline_policy": [{"policy": True} for _ in role["values"]["inline_policy"]]},
+            },
+        }
+    )
+    return payload
+
+
+def _analyze_payload(payload: dict[str, Any]) -> AnalysisResult:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        plan_path = Path(tmp_dir) / "plan.json"
+        plan_path.write_text(json.dumps(payload), encoding="utf-8")
+        return TfStride(provider="aws").analyze_plan(plan_path)
+
+
+class AwsWorkloadRoleUnknownPolicyTests(unittest.TestCase):
+    def test_unknown_role_policy_fails_closed_at_worst_case_severity(self) -> None:
+        known = next(
+            finding for finding in TfStride().analyze_plan(LAMBDA_FIXTURE).findings if finding.rule_id == SENSITIVE_RULE
+        )
+        result = _analyze_payload(_lambda_plan_with_unknown_role_policy())
+
+        finding = next(finding for finding in result.findings if finding.rule_id == SENSITIVE_RULE)
+        evidence = {item.key: item.values for item in finding.evidence}
+        self.assertEqual(finding.severity, Severity.HIGH)
+        self.assertEqual(finding.affected_resources, known.affected_resources)
+        self.assertEqual(finding.trust_boundary_id, known.trust_boundary_id)
+        self.assertEqual(evidence["unknown_inputs"], ["aws_iam_role.deployer.inline_policy[0].policy"])
+        self.assertNotIn("iam_actions", evidence)
+        self.assertIn("only known after apply", finding.rationale)
+        self.assertNotIn(f"{SENSITIVE_RULE}-input-unknown", _undecided(result))
+
+    def test_known_role_policy_keeps_its_computed_severity_and_evidence(self) -> None:
+        finding = next(
+            finding for finding in TfStride().analyze_plan(LAMBDA_FIXTURE).findings if finding.rule_id == SENSITIVE_RULE
+        )
+
+        self.assertEqual(finding.severity, Severity.MEDIUM)
+        self.assertNotIn("unknown_inputs", {item.key for item in finding.evidence})
+
+    def test_unknown_role_policy_is_undecided_when_worst_case_is_not_high(self) -> None:
+        low = build_severity_reasoning(
+            internet_exposure=False, privilege_breadth=0, data_sensitivity=0, lateral_movement=0, blast_radius=0
+        )
+        with patch("tfstride.providers.aws.iam_rules.build_severity_reasoning", return_value=low):
+            result = _analyze_payload(_lambda_plan_with_unknown_role_policy())
+
+        self.assertNotIn(SENSITIVE_RULE, {finding.rule_id for finding in result.findings})
+        undecided = _undecided(result)[f"{SENSITIVE_RULE}-input-unknown"]
+        self.assertEqual(undecided["affected_resources"], ["aws_lambda_function.deployer", "aws_iam_role.deployer"])
+        self.assertEqual(undecided["unknown_inputs"], ["aws_iam_role.deployer.inline_policy[0].policy"])
 
 
 if __name__ == "__main__":
