@@ -10,6 +10,7 @@ class CoverageCheck(str, Enum):
     NO_RESOURCES = "no-resources"
     UNSUPPORTED_RESOURCES = "unsupported-resources"
     UNRESOLVED_RELATIONSHIPS = "unresolved-relationships"
+    OTHER_PROVIDER_RESOURCES = "other-provider-resources"
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,8 +75,17 @@ def _check_unresolved_relationships(coverage: AnalysisCoverage, policy: Coverage
     )
 
 
+def _check_other_provider_resources(coverage: AnalysisCoverage, policy: CoveragePolicy) -> str | None:
+    skipped = coverage.resources.other_provider_resources
+    if not skipped:
+        return None
+    listed = ", ".join(f"{provider} ({count})" for provider, count in sorted(skipped.items()))
+    return f"resources for other providers were not analyzed in this run: {listed}"
+
+
 _CHECKS = {
     CoverageCheck.NO_RESOURCES: _check_no_resources,
     CoverageCheck.UNSUPPORTED_RESOURCES: _check_unsupported_resources,
     CoverageCheck.UNRESOLVED_RELATIONSHIPS: _check_unresolved_relationships,
+    CoverageCheck.OTHER_PROVIDER_RESOURCES: _check_other_provider_resources,
 }

@@ -517,6 +517,18 @@ class CliTests(unittest.TestCase):
         self.assertIn("> **Warning:** 2 `gcp` resource(s) in this plan belong to other providers", markdown)
         self.assertIn("- Other-provider resources not analyzed in this run:\n  - `gcp`: `2`", markdown)
 
+    def test_cli_coverage_gate_fails_on_other_provider_resources_when_requested(self) -> None:
+        exit_code, stderr = self._run_with_plan(
+            self._mixed_plan_resources(), "--provider", "gcp", "--fail-on-coverage", "other-provider-resources"
+        )
+
+        self.assertEqual(exit_code, COVERAGE_GATE_EXIT_CODE)
+        self.assertIn(
+            "Coverage gate failed (other-provider-resources): "
+            "resources for other providers were not analyzed in this run: aws (1)",
+            stderr,
+        )
+
     def test_cli_unsupported_resources_gate_ignores_other_provider_resources(self) -> None:
         exit_code, stderr = self._run_with_plan(
             self._mixed_plan_resources(), "--provider", "aws", "--fail-on-coverage", "unsupported-resources"
@@ -531,7 +543,7 @@ class CliTests(unittest.TestCase):
             self._provider_resource("kubernetes_namespace", "kubernetes"),
             self._provider_resource("random_id", "random"),
         ]
-        for args in ((), ("--provider", "aws")):
+        for args in ((), ("--provider", "aws"), ("--fail-on-coverage", "other-provider-resources")):
             with self.subTest(args=args):
                 exit_code, stderr = self._run_with_plan(resources, *args)
 

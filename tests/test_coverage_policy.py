@@ -14,6 +14,7 @@ def _coverage(
     ambiguous: int = 0,
     unresolved: int = 0,
     unsupported: int = 0,
+    other_providers: dict[str, int] | None = None,
 ) -> AnalysisCoverage:
     unsupported_types = unsupported_types or {}
     return AnalysisCoverage(
@@ -23,6 +24,7 @@ def _coverage(
             normalized_resources=normalized,
             unsupported_resources=sum(unsupported_types.values()),
             unsupported_resource_types=unsupported_types,
+            other_provider_resources=other_providers or {},
         ),
         references=ReferenceCoverage(
             unresolved_reference_count=unresolved_references,
@@ -105,6 +107,22 @@ class CoveragePolicyTests(unittest.TestCase):
                 )
         self.assertEqual(evaluate_coverage_policy(_coverage(), policy), [])
 
+    def test_other_provider_resources_check_lists_skipped_providers(self) -> None:
+        policy = CoveragePolicy(checks=frozenset({CoverageCheck.OTHER_PROVIDER_RESOURCES}))
+
+        violations = evaluate_coverage_policy(_coverage(other_providers={"gcp": 14, "azure": 2}), policy)
+
+        self.assertEqual([violation.check for violation in violations], [CoverageCheck.OTHER_PROVIDER_RESOURCES])
+        self.assertIn("azure (2), gcp (14)", violations[0].message)
+        self.assertEqual(evaluate_coverage_policy(_coverage(), policy), [])
+
+    def test_other_provider_resources_are_not_unsupported_resources(self) -> None:
+        # Running once per provider on a mixed plan is the supported workflow, so the
+        # unsupported-resources check must not fail every run on the other providers.
+        policy = CoveragePolicy(checks=frozenset({CoverageCheck.UNSUPPORTED_RESOURCES}))
+
+        self.assertEqual(evaluate_coverage_policy(_coverage(other_providers={"gcp": 14}), policy), [])
+
     def test_multiple_checks_report_each_violation_in_check_order(self) -> None:
         policy = CoveragePolicy(checks=frozenset(CoverageCheck))
         coverage = _coverage(normalized=0, unsupported_types={"aws_foo": 1}, unresolved=1)
@@ -123,7 +141,7 @@ class CoveragePolicyTests(unittest.TestCase):
     def test_check_values_are_cli_and_config_spellings(self) -> None:
         self.assertEqual(
             [check.value for check in CoverageCheck],
-            ["no-resources", "unsupported-resources", "unresolved-relationships"],
+            ["no-resources", "unsupported-resources", "unresolved-relationships", "other-provider-resources"],
         )
 
 
