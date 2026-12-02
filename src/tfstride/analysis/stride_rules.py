@@ -13,9 +13,16 @@ from tfstride.analysis.rule_definitions import (
     build_rule_registry_from_contribution,
 )
 from tfstride.analysis.rule_registry import RulePolicy, RuleRegistry, default_rule_registry
+from tfstride.analysis.undecided import UndecidedRuleEvaluation
 from tfstride.models import Finding, ResourceInventory, TrustBoundary
 from tfstride.providers.catalog import default_rule_contribution
 from tfstride.providers.names import normalize_provider_name
+
+
+@dataclass(frozen=True, slots=True)
+class RuleEvaluationResult:
+    findings: list[Finding]
+    undecided: tuple[UndecidedRuleEvaluation, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +87,23 @@ class StrideRuleEngine:
         rule_policy: RulePolicy | None = None,
         rule_set: ProviderRuleSet | None = None,
     ) -> list[Finding]:
+        return self.evaluate_with_undecided(
+            inventory,
+            boundaries,
+            analysis_indexes=analysis_indexes,
+            rule_policy=rule_policy,
+            rule_set=rule_set,
+        ).findings
+
+    def evaluate_with_undecided(
+        self,
+        inventory: ResourceInventory,
+        boundaries: list[TrustBoundary],
+        *,
+        analysis_indexes: AnalysisIndexes | None = None,
+        rule_policy: RulePolicy | None = None,
+        rule_set: ProviderRuleSet | None = None,
+    ) -> RuleEvaluationResult:
         resolved_rule_set = rule_set if rule_set is not None else self.rule_set_for(inventory.provider)
         _validate_rule_set_provider(resolved_rule_set, inventory.provider)
         resolved_indexes = analysis_indexes if analysis_indexes is not None else build_analysis_indexes(inventory)
@@ -94,7 +118,8 @@ class StrideRuleEngine:
             rule_policy=rule_policy,
         )
 
-        return self._evaluate_contribution(resolved_rule_set.contribution, context)
+        findings = self._evaluate_contribution(resolved_rule_set.contribution, context)
+        return RuleEvaluationResult(findings=findings, undecided=context.undecided.records())
 
     def _evaluate_contribution(
         self,

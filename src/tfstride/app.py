@@ -9,6 +9,7 @@ from tfstride.analysis.operation_gaps import OperationGapResults
 from tfstride.analysis.preparation import prepare_analysis
 from tfstride.analysis.rule_registry import RulePolicy, apply_severity_overrides
 from tfstride.analysis.stride_rules import StrideRuleEngine
+from tfstride.analysis.undecided import build_undecided_rule_observations
 from tfstride.input.terraform_plan import load_terraform_plan
 from tfstride.models import AnalysisResult, Observation, ResourceInventory, TerraformResource
 from tfstride.providers.catalog import (
@@ -117,17 +118,16 @@ class TfStride:
                 inventory.provider
             ),
         )
-        findings = apply_severity_overrides(
-            self._rule_engine.evaluate(
-                prepared.inventory,
-                prepared.boundaries,
-                analysis_indexes=prepared.indexes,
-                rule_policy=self._rule_policy,
-                rule_set=prepared.rule_set,
-            ),
-            self._rule_policy,
+        evaluation = self._rule_engine.evaluate_with_undecided(
+            prepared.inventory,
+            prepared.boundaries,
+            analysis_indexes=prepared.indexes,
+            rule_policy=self._rule_policy,
+            rule_set=prepared.rule_set,
         )
+        findings = apply_severity_overrides(evaluation.findings, self._rule_policy)
         observations = self._observations_for_provider(prepared.inventory)
+        observations.extend(build_undecided_rule_observations(evaluation.undecided, prepared.rule_set.registry))
         observations.sort(
             key=lambda observation: ((observation.category or ""), observation.title, observation.observation_id)
         )

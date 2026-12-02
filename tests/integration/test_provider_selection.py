@@ -109,8 +109,8 @@ class ProviderSelectionIntegrationTests(TFSIntegrationTestCase):
             ) as detect_boundaries,
             patch.object(
                 engine._rule_engine,
-                "evaluate",
-                wraps=engine._rule_engine.evaluate,
+                "evaluate_with_undecided",
+                wraps=engine._rule_engine.evaluate_with_undecided,
             ) as evaluate,
         ):
             result = engine.analyze_plan(fixture_path)
@@ -145,7 +145,9 @@ class ProviderSelectionIntegrationTests(TFSIntegrationTestCase):
 
         with (
             patch("tfstride.app.prepare_analysis", side_effect=record_preparation) as prepare,
-            patch.object(engine._rule_engine, "evaluate", wraps=engine._rule_engine.evaluate) as evaluate,
+            patch.object(
+                engine._rule_engine, "evaluate_with_undecided", wraps=engine._rule_engine.evaluate_with_undecided
+            ) as evaluate,
         ):
             results = [engine.analyze_plan(fixture_path) for _, fixture_path in cases]
 
@@ -219,8 +221,8 @@ class ProviderSelectionIntegrationTests(TFSIntegrationTestCase):
                     ) as detect_boundaries,
                     patch.object(
                         engine._rule_engine,
-                        "evaluate",
-                        wraps=engine._rule_engine.evaluate,
+                        "evaluate_with_undecided",
+                        wraps=engine._rule_engine.evaluate_with_undecided,
                     ) as evaluate,
                 ):
                     result = engine.analyze_plan(fixture_path)
@@ -247,8 +249,8 @@ class ProviderSelectionIntegrationTests(TFSIntegrationTestCase):
                     ),
                     patch.object(
                         engine._rule_engine,
-                        "evaluate",
-                        wraps=engine._rule_engine.evaluate,
+                        "evaluate_with_undecided",
+                        wraps=engine._rule_engine.evaluate_with_undecided,
                     ) as evaluate,
                 ):
                     result = engine.analyze_plan(GCP_FIXTURE_PATH)
@@ -272,8 +274,8 @@ class ProviderSelectionIntegrationTests(TFSIntegrationTestCase):
         with (
             patch.object(
                 engine._rule_engine,
-                "evaluate",
-                wraps=engine._rule_engine.evaluate,
+                "evaluate_with_undecided",
+                wraps=engine._rule_engine.evaluate_with_undecided,
             ) as evaluate,
             patch(
                 "tfstride.app.build_analysis_coverage",

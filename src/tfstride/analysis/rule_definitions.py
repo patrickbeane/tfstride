@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from tfstride.analysis.indexes import AnalysisIndexes, build_analysis_indexes
 from tfstride.analysis.rule_registry import RuleMetadata, RulePolicy, RuleRegistry
+from tfstride.analysis.undecided import UndecidedRuleRecorder
 from tfstride.models import BoundaryType, Finding, ResourceInventory, TrustBoundary
 
 BoundaryIndex = dict[tuple[BoundaryType, str, str], TrustBoundary]
@@ -18,6 +19,9 @@ class RuleEvaluationContext:
     rule_registry: RuleRegistry
     analysis_indexes: AnalysisIndexes | None = None
     rule_policy: RulePolicy | None = None
+    # Rules that cannot decide because a security input is unknown record it here;
+    # see tfstride.analysis.undecided for when to record versus fail closed.
+    undecided: UndecidedRuleRecorder = field(default_factory=UndecidedRuleRecorder)
 
     def __post_init__(self) -> None:
         if self.analysis_indexes is None:
