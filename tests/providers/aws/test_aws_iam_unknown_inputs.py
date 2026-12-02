@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+from tfstride.analysis.rule_registry import RulePolicy, default_rule_registry
 from tfstride.app import TfStride
 from tfstride.models import AnalysisResult, TerraformResource
 from tfstride.providers.aws.iam_normalizers import normalize_iam_policy, normalize_iam_role, normalize_iam_role_policy
@@ -152,6 +153,107 @@ class AwsIamUnknownInputNormalizationTests(unittest.TestCase):
             sorted(aws_facts(role).iam_policy_unknown_inputs),
             ["aws_iam_policy.pending.policy", "aws_iam_role_policy.inline.policy"],
         )
+
+
+def _role(name: str = "app", **values: Any) -> dict[str, Any]:
+    return _plan_resource(
+        "aws_iam_role",
+        name,
+        {"name": name, "arn": f"arn:aws:iam::111122223333:role/{name}", **values},
+    )
+
+
+def _undecided(result: AnalysisResult) -> dict[str, dict[str, list[str]]]:
+    return {
+        observation.observation_id: {item.key: item.values for item in observation.evidence}
+        | {"affected_resources": observation.affected_resources}
+        for observation in result.observations
+        if observation.observation_id.endswith("-input-unknown")
+    }
+
+
+class AwsIamUnknownInputRuleTests(unittest.TestCase):
+    def test_unknown_trust_policy_reports_both_trust_rules_as_undecided(self) -> None:
+        result = analyze([_role()], {"aws_iam_role.app": {"assume_role_policy": True}})
+
+        undecided = _undecided(result)
+        for rule_id in ("aws-role-trust-expansion", "aws-role-trust-missing-narrowing"):
+            with self.subTest(rule_id=rule_id):
+                self.assertEqual(undecided[f"{rule_id}-input-unknown"]["rule_id"], [rule_id])
+                self.assertEqual(
+                    undecided[f"{rule_id}-input-unknown"]["unknown_inputs"],
+                    ["aws_iam_role.app.assume_role_policy"],
+                )
+                self.assertEqual(undecided[f"{rule_id}-input-unknown"]["affected_resources"], ["aws_iam_role.app"])
+        self.assertFalse(any(finding.rule_id.startswith("aws-role-trust") for finding in result.findings))
+
+    def test_unknown_inline_policy_reports_wildcard_and_privileged_rules_as_undecided(self) -> None:
+        result = analyze(
+            [_role(assume_role_policy=TRUST_POLICY, inline_policy=[{"name": "pending"}])],
+            {"aws_iam_role.app": {"inline_policy": [{"policy": True}]}},
+        )
+
+        undecided = _undecided(result)
+        self.assertEqual(
+            sorted(undecided),
+            ["aws-iam-privileged-role-assignment-input-unknown", "aws-iam-wildcard-permissions-input-unknown"],
+        )
+        for evidence in undecided.values():
+            self.assertEqual(evidence["unknown_inputs"], ["aws_iam_role.app.inline_policy[0].policy"])
+
+    def test_unknown_standalone_policy_reports_wildcard_rule_on_the_policy(self) -> None:
+        result = analyze(
+            [_plan_resource("aws_iam_policy", "pending", {"name": "pending"})],
+            {"aws_iam_policy.pending": {"policy": True}},
+        )
+
+        undecided = _undecided(result)
+        self.assertEqual(list(undecided), ["aws-iam-wildcard-permissions-input-unknown"])
+        self.assertEqual(
+            undecided["aws-iam-wildcard-permissions-input-unknown"]["affected_resources"], ["aws_iam_policy.pending"]
+        )
+
+    def test_known_findings_are_still_reported_when_other_policy_inputs_are_unknown(self) -> None:
+        result = analyze(
+            [
+                _role(
+                    assume_role_policy=TRUST_POLICY,
+                    inline_policy=[{"name": "admin", "policy": ADMIN_POLICY}, {"name": "pending"}],
+                )
+            ],
+            {"aws_iam_role.app": {"inline_policy": [{}, {"policy": True}]}},
+        )
+
+        self.assertIn("aws-iam-wildcard-permissions", {finding.rule_id for finding in result.findings})
+        self.assertIn("aws-iam-privileged-role-assignment", {finding.rule_id for finding in result.findings})
+        self.assertEqual(_undecided(result), {})
+
+    def test_fully_known_roles_produce_no_undecided_observations(self) -> None:
+        result = analyze([_role(assume_role_policy=TRUST_POLICY)], {})
+
+        self.assertEqual(_undecided(result), {})
+
+    def test_disabled_rules_do_not_report_undecided_evaluations(self) -> None:
+        payload = {
+            "format_version": "1.2",
+            "terraform_version": "1.9.0",
+            "planned_values": {"root_module": {"resources": [_role()]}},
+            "resource_changes": [
+                {
+                    "address": "aws_iam_role.app",
+                    "change": {"actions": ["create"], "after_unknown": {"assume_role_policy": True}},
+                }
+            ],
+        }
+        enabled = default_rule_registry().default_enabled_rule_ids() - {"aws-role-trust-expansion"}
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            plan_path = Path(tmp_dir) / "plan.json"
+            plan_path.write_text(json.dumps(payload), encoding="utf-8")
+            result = TfStride(provider="aws", rule_policy=RulePolicy(enabled_rule_ids=frozenset(enabled))).analyze_plan(
+                plan_path
+            )
+
+        self.assertEqual(list(_undecided(result)), ["aws-role-trust-missing-narrowing-input-unknown"])
 
 
 if __name__ == "__main__":

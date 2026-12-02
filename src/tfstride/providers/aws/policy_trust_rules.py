@@ -15,7 +15,7 @@ from tfstride.analysis.resource_concepts import (
     is_object_storage_resource,
 )
 from tfstride.analysis.rule_definitions import RuleEvaluationContext
-from tfstride.models import BoundaryType, Finding
+from tfstride.models import BoundaryType, Finding, NormalizedResource
 from tfstride.providers.aws.account_identity import describe_account_resolution
 from tfstride.providers.aws.analysis_indexes import aws_analysis_indexes
 from tfstride.providers.aws.policy_conditions import (
@@ -185,6 +185,7 @@ class AwsPolicyTrustRuleDetectors:
 
         for role in context.inventory.by_type(*IDENTITY_ROLE_RESOURCE_TYPES):
             target_account = account_identities.resolve(role)
+            role_findings_before = len(findings)
             for trust_statement in aws_facts(role).trust_statements:
                 for assessment in trust_statement_principal_assessments(
                     trust_statement,
@@ -234,6 +235,7 @@ class AwsPolicyTrustRuleDetectors:
                             severity_reasoning=severity_reasoning,
                         )
                     )
+            _record_unknown_trust_policy(context, rule_id, role, decided=len(findings) > role_findings_before)
         return findings
 
     def detect_unconstrained_trust(
@@ -249,6 +251,7 @@ class AwsPolicyTrustRuleDetectors:
 
         for role in context.inventory.by_type(*IDENTITY_ROLE_RESOURCE_TYPES):
             target_account = account_identities.resolve(role)
+            role_findings_before = len(findings)
             for trust_statement in aws_facts(role).trust_statements:
                 for assessment in trust_statement_principal_assessments(
                     trust_statement,
@@ -299,6 +302,7 @@ class AwsPolicyTrustRuleDetectors:
                             severity_reasoning=severity_reasoning,
                         )
                     )
+            _record_unknown_trust_policy(context, rule_id, role, decided=len(findings) > role_findings_before)
         return findings
 
 
@@ -336,3 +340,19 @@ def _missing_narrowing_rationale(
         f"{role_display_name} trusts {principal} without supported narrowing conditions such as {examples}. "
         "That leaves the assume-role path dependent on the trusted principal match alone."
     )
+
+
+def _record_unknown_trust_policy(
+    context: RuleEvaluationContext,
+    rule_id: str,
+    role: NormalizedResource,
+    *,
+    decided: bool,
+) -> None:
+    # A trust rule reads a single edge: the trust policy itself. When that policy is
+    # unknown there is no established path to fail closed on, so report the rule as
+    # undecided instead of letting it go quiet.
+    unknown_inputs = aws_facts(role).trust_policy_unknown_inputs
+    if decided or not unknown_inputs:
+        return
+    context.undecided.record(rule_id=rule_id, affected_resources=[role.address], unknown_inputs=unknown_inputs)

@@ -27,6 +27,12 @@ class AwsIamAssignmentRuleDetectors:
             facts = aws_facts(role)
             grants = facts.privileged_access_grants
             if not grants:
+                if facts.iam_policy_unknown_inputs:
+                    context.undecided.record(
+                        rule_id=rule_id,
+                        affected_resources=[role.address],
+                        unknown_inputs=facts.iam_policy_unknown_inputs,
+                    )
                 continue
             assignment_evaluation = evaluate_privileged_assignment(grants)
             common_evidence = assignment_evaluation.evidence

@@ -15,6 +15,7 @@ from tfstride.models import (
     Finding,
     IAMPolicyStatement,
 )
+from tfstride.providers.aws.resource_facts import aws_facts
 
 AWS_SENSITIVE_ACTION_PREFIXES = {
     "kms:Decrypt",
@@ -46,6 +47,13 @@ class AwsIamRuleDetectors:
                 and (statement.has_wildcard_action() or statement.has_wildcard_resource())
             ]
             if not wildcard_statements:
+                unknown_inputs = aws_facts(policy_resource).iam_policy_unknown_inputs
+                if unknown_inputs:
+                    context.undecided.record(
+                        rule_id=rule_id,
+                        affected_resources=[policy_resource.address],
+                        unknown_inputs=unknown_inputs,
+                    )
                 continue
             wildcard_actions = sorted(
                 {
