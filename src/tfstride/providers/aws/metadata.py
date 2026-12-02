@@ -77,6 +77,11 @@ class AwsResourceMetadata:
     INLINE_POLICY_NAMES = StringListMetadataField("inline_policy_names")
     IAM_POLICY_COMPLETENESS_STATE = OptionalStringMetadataField("iam_policy_completeness_state")
     IAM_POLICY_POSTURE_UNCERTAINTIES = StringListMetadataField("iam_policy_posture_uncertainties")
+    # Policy inputs Terraform only knows after apply, as `<address>.<attribute path>`.
+    # Unlike posture uncertainties, these never include values that are present but
+    # unrepresentable, so rules can tell "unknown at plan time" apart from "unsupported".
+    IAM_POLICY_UNKNOWN_INPUTS = StringListMetadataField("iam_policy_unknown_inputs")
+    TRUST_POLICY_UNKNOWN_INPUTS = StringListMetadataField("trust_policy_unknown_inputs")
     IAM_ROLE_POLICY_INPUTS = DictMetadataField("iam_role_policy_inputs")
     IAM_PERMISSIONS_BOUNDARY_ARN = OptionalStringMetadataField("iam_permissions_boundary_arn")
     IAM_PERMISSIONS_BOUNDARY_STATE = OptionalStringMetadataField("iam_permissions_boundary_state")

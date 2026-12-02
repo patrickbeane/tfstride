@@ -37,15 +37,15 @@ def _merge_role_policy_resources(
         facts = aws_facts(role)
         count = len(role.policy_statements)
         inputs[role.address] = count
-        facts.set(
-            AwsResourceMetadata.IAM_ROLE_POLICY_INPUTS,
-            {
-                "inline_statement_count": count,
-                "completeness_state": facts.iam_policy_completeness_state,
-                "posture_uncertainties": facts.iam_policy_posture_uncertainties,
-                "inline_policy_names": facts.inline_policy_names,
-            },
-        )
+        record: dict[str, object] = {
+            "inline_statement_count": count,
+            "completeness_state": facts.iam_policy_completeness_state,
+            "posture_uncertainties": facts.iam_policy_posture_uncertainties,
+            "inline_policy_names": facts.inline_policy_names,
+        }
+        if facts.iam_policy_unknown_inputs:
+            record["unknown_inputs"] = facts.iam_policy_unknown_inputs
+        facts.set(AwsResourceMetadata.IAM_ROLE_POLICY_INPUTS, record)
 
     # Inline role-policy resources extend a role's effective permissions in the same way as
     # inline policies declared directly on the role block.
@@ -71,6 +71,7 @@ def _merge_role_policy_resources(
                 f"{role_policy_resource.address}: inline role policy evidence is incomplete"
             )
             role_facts.extend_iam_policy_posture_uncertainties(source_facts.iam_policy_posture_uncertainties)
+            role_facts.extend_iam_policy_unknown_inputs(source_facts.iam_policy_unknown_inputs)
 
     # Role-policy attachments change the workload's effective privileges, so merge any
     # in-plan customer-managed policy statements onto the target role.
@@ -98,6 +99,7 @@ def _merge_role_policy_resources(
         if policy_facts.iam_policy_completeness_state != "complete":
             role_facts.mark_iam_policy_incomplete(f"{policy.address}: attached policy evidence is incomplete")
             role_facts.extend_iam_policy_posture_uncertainties(policy_facts.iam_policy_posture_uncertainties)
+            role_facts.extend_iam_policy_unknown_inputs(policy_facts.iam_policy_unknown_inputs)
 
     for address, count in inputs.items():
         role = roles[address]
@@ -130,6 +132,7 @@ def current_iam_role_policies(context: AwsDecorationContext) -> dict[str, Normal
                 current.policy_statements = role.policy_statements[:count]
                 facts.set(AwsResourceMetadata.IAM_POLICY_COMPLETENESS_STATE, inputs.get("completeness_state"))
                 facts.set(AwsResourceMetadata.IAM_POLICY_POSTURE_UNCERTAINTIES, inputs.get("posture_uncertainties", []))
+                facts.set(AwsResourceMetadata.IAM_POLICY_UNKNOWN_INPUTS, inputs.get("unknown_inputs", []))
                 facts.set(AwsResourceMetadata.INLINE_POLICY_NAMES, inputs.get("inline_policy_names", []))
             else:
                 facts.mark_iam_policy_incomplete("inline and merged role-policy provenance is inconsistent")

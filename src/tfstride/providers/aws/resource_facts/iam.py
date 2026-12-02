@@ -63,6 +63,14 @@ class AwsIamFacts(AwsBaseFacts):
         return self.get(AwsResourceMetadata.IAM_POLICY_POSTURE_UNCERTAINTIES)
 
     @property
+    def iam_policy_unknown_inputs(self) -> list[str]:
+        return self.get(AwsResourceMetadata.IAM_POLICY_UNKNOWN_INPUTS)
+
+    @property
+    def trust_policy_unknown_inputs(self) -> list[str]:
+        return self.get(AwsResourceMetadata.TRUST_POLICY_UNKNOWN_INPUTS)
+
+    @property
     def iam_permissions_boundary_arn(self) -> str | None:
         return self.get(AwsResourceMetadata.IAM_PERMISSIONS_BOUNDARY_ARN)
 
@@ -110,6 +118,9 @@ class AwsIamFacts(AwsBaseFacts):
         values: Sequence[str | None],
     ) -> None:
         self.extend(AwsResourceMetadata.IAM_POLICY_POSTURE_UNCERTAINTIES, values)
+
+    def extend_iam_policy_unknown_inputs(self, values: Sequence[str | None]) -> None:
+        self.extend(AwsResourceMetadata.IAM_POLICY_UNKNOWN_INPUTS, values)
 
     def add_unresolved_attached_policy_arn(self, value: str | None) -> None:
         self.append(AwsResourceMetadata.UNRESOLVED_ATTACHED_POLICY_ARNS, value)

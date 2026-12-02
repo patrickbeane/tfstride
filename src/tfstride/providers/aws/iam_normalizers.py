@@ -25,6 +25,7 @@ from tfstride.providers.coercion import (
     value_is_unknown,
 )
 from tfstride.providers.json_documents import load_json_document
+from tfstride.resource_metadata import StringListMetadataField
 
 
 def normalize_iam_role(resource: TerraformResource) -> NormalizedResource:
@@ -44,13 +45,20 @@ def normalize_iam_role(resource: TerraformResource) -> NormalizedResource:
     else:
         permissions_boundary_state = STATE_NOT_CONFIGURED
     assume_role_policy = load_json_document(values.get("assume_role_policy"))
+    trust_unknown_inputs = (
+        [f"{resource.address}.assume_role_policy"]
+        if value_is_unknown(resource.unknown_values.get("assume_role_policy"))
+        else []
+    )
     raw_inline_policies = as_list(values.get("inline_policy"))
     statements: list[IAMPolicyStatement] = []
     uncertainties: list[str] = []
+    unknown_inputs: list[str] = []
     raw_unknown_inline_policies = resource.unknown_values.get("inline_policy")
     complete = raw_unknown_inline_policies is not True
     if not complete:
         uncertainties.append("inline_policy is unknown after planning")
+        unknown_inputs.append(f"{resource.address}.inline_policy")
 
     inline_policy_names: list[str] = []
     for index, raw_inline_policy in enumerate(raw_inline_policies):
@@ -66,9 +74,12 @@ def normalize_iam_role(resource: TerraformResource) -> NormalizedResource:
             raw_unknown_inline_policies,
             index,
         )
+        policy_unknown = block_attribute_unknown(unknown_inline_policy, "policy")
+        if policy_unknown:
+            unknown_inputs.append(f"{resource.address}.inline_policy[{index}].policy")
         policy_statements, _, policy_complete, policy_uncertainties = _iam_policy_details(
             inline_policy.get("policy"),
-            unknown=block_attribute_unknown(unknown_inline_policy, "policy"),
+            unknown=policy_unknown,
             label=f"inline_policy[{index}].policy",
         )
         statements.extend(policy_statements)
@@ -94,17 +105,21 @@ def normalize_iam_role(resource: TerraformResource) -> NormalizedResource:
             AwsResourceMetadata.IAM_PERMISSIONS_BOUNDARY_ARN: permissions_boundary_arn,
             AwsResourceMetadata.IAM_PERMISSIONS_BOUNDARY_STATE: permissions_boundary_state,
             AwsResourceMetadata.IAM_PERMISSIONS_BOUNDARY_UNCERTAINTIES: permissions_boundary_uncertainties,
+            **_unknown_input_metadata(AwsResourceMetadata.IAM_POLICY_UNKNOWN_INPUTS, unknown_inputs),
+            **_unknown_input_metadata(AwsResourceMetadata.TRUST_POLICY_UNKNOWN_INPUTS, trust_unknown_inputs),
         },
     )
 
 
 def normalize_iam_policy(resource: TerraformResource) -> NormalizedResource:
     values = resource.values
+    policy_unknown = value_is_unknown(resource.unknown_values.get("policy"))
     statements, policy_document, complete, uncertainties = _iam_policy_details(
         values.get("policy"),
-        unknown=value_is_unknown(resource.unknown_values.get("policy")),
+        unknown=policy_unknown,
         label="policy",
     )
+    unknown_inputs = [f"{resource.address}.policy"] if policy_unknown else []
     return NormalizedResource(
         address=resource.address,
         provider=AWS_PROVIDER,
@@ -118,17 +133,20 @@ def normalize_iam_policy(resource: TerraformResource) -> NormalizedResource:
             AwsResourceMetadata.POLICY_DOCUMENT: policy_document,
             AwsResourceMetadata.IAM_POLICY_COMPLETENESS_STATE: ("complete" if complete else "unknown"),
             AwsResourceMetadata.IAM_POLICY_POSTURE_UNCERTAINTIES: uncertainties,
+            **_unknown_input_metadata(AwsResourceMetadata.IAM_POLICY_UNKNOWN_INPUTS, unknown_inputs),
         },
     )
 
 
 def normalize_iam_role_policy(resource: TerraformResource) -> NormalizedResource:
     values = resource.values
+    policy_unknown = value_is_unknown(resource.unknown_values.get("policy"))
     statements, policy_document, complete, uncertainties = _iam_policy_details(
         values.get("policy"),
-        unknown=value_is_unknown(resource.unknown_values.get("policy")),
+        unknown=policy_unknown,
         label="policy",
     )
+    unknown_inputs = [f"{resource.address}.policy"] if policy_unknown else []
     return NormalizedResource(
         address=resource.address,
         provider=AWS_PROVIDER,
@@ -143,6 +161,7 @@ def normalize_iam_role_policy(resource: TerraformResource) -> NormalizedResource
             AwsResourceMetadata.POLICY_NAME: values.get("name"),
             AwsResourceMetadata.IAM_POLICY_COMPLETENESS_STATE: ("complete" if complete else "unknown"),
             AwsResourceMetadata.IAM_POLICY_POSTURE_UNCERTAINTIES: uncertainties,
+            **_unknown_input_metadata(AwsResourceMetadata.IAM_POLICY_UNKNOWN_INPUTS, unknown_inputs),
         },
     )
 
@@ -213,6 +232,13 @@ def normalize_iam_openid_connect_provider(resource: TerraformResource) -> Normal
             AwsResourceMetadata.OIDC_PROVIDER_POSTURE_UNCERTAINTIES: uncertainties,
         },
     )
+
+
+def _unknown_input_metadata(
+    field: StringListMetadataField, values: list[str]
+) -> dict[StringListMetadataField, list[str]]:
+    # Only present when something is unknown, so fully known plans keep their metadata shape.
+    return {field: values} if values else {}
 
 
 def _iam_policy_details(
