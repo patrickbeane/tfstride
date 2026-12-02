@@ -329,5 +329,54 @@ class AwsWorkloadRoleUnknownPolicyTests(unittest.TestCase):
         self.assertEqual(undecided["unknown_inputs"], ["aws_iam_role.deployer.inline_policy[0].policy"])
 
 
+ENDPOINT_RULES = (
+    "aws-workload-kms-vpc-endpoint-missing",
+    "aws-workload-s3-vpc-endpoint-missing",
+    "aws-workload-secretsmanager-vpc-endpoint-missing",
+)
+
+
+class AwsWorkloadEndpointUnknownPolicyTests(unittest.TestCase):
+    def test_private_workload_with_unknown_role_policy_reports_endpoint_rules_as_undecided(self) -> None:
+        result = _analyze_payload(_lambda_plan_with_unknown_role_policy())
+
+        undecided = _undecided(result)
+        for rule_id in ENDPOINT_RULES:
+            with self.subTest(rule_id=rule_id):
+                self.assertNotIn(rule_id, {finding.rule_id for finding in result.findings})
+                self.assertEqual(
+                    undecided[f"{rule_id}-input-unknown"]["affected_resources"],
+                    ["aws_lambda_function.deployer", "aws_iam_role.deployer"],
+                )
+
+    def test_public_workload_with_unknown_role_policy_fails_closed(self) -> None:
+        high = build_severity_reasoning(
+            internet_exposure=True, privilege_breadth=1, data_sensitivity=1, lateral_movement=1, blast_radius=1
+        )
+        with patch("tfstride.providers.aws.sensitive_endpoint_rules.build_severity_reasoning", return_value=high):
+            result = _analyze_payload(_lambda_plan_with_unknown_role_policy())
+
+        findings = {finding.rule_id: finding for finding in result.findings}
+        for rule_id in ENDPOINT_RULES:
+            with self.subTest(rule_id=rule_id):
+                finding = findings[rule_id]
+                self.assertEqual(finding.severity, Severity.HIGH)
+                self.assertEqual(
+                    {item.key: item.values for item in finding.evidence}["unknown_inputs"],
+                    ["aws_iam_role.deployer.inline_policy[0].policy"],
+                )
+                self.assertNotIn(f"{rule_id}-input-unknown", _undecided(result))
+
+    def test_known_dependency_is_reported_without_unknown_input_evidence(self) -> None:
+        finding = next(
+            finding
+            for finding in TfStride().analyze_plan(LAMBDA_FIXTURE).findings
+            if finding.rule_id == "aws-workload-s3-vpc-endpoint-missing"
+        )
+
+        self.assertEqual(finding.severity, Severity.MEDIUM)
+        self.assertNotIn("unknown_inputs", {item.key for item in finding.evidence})
+
+
 if __name__ == "__main__":
     unittest.main()

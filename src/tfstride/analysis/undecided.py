@@ -15,12 +15,16 @@ two outcomes instead:
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from tfstride.analysis.finding_helpers import evidence_item
 from tfstride.analysis.rule_registry import RuleRegistry
-from tfstride.models import EvidenceItem, Observation
+from tfstride.models import EvidenceItem, Finding, Observation, Severity, SeverityReasoning
+
+if TYPE_CHECKING:
+    from tfstride.analysis.rule_definitions import RuleEvaluationContext
 
 UNDECIDED_OBSERVATION_CATEGORY = "analysis-uncertainty"
 UNKNOWN_INPUTS_EVIDENCE_KEY = "unknown_inputs"
@@ -66,6 +70,28 @@ class UndecidedRuleRecorder:
 def unknown_input_evidence(unknown_inputs: Iterable[str]) -> EvidenceItem | None:
     """Evidence for a fail-closed finding reported while one of its inputs is unknown."""
     return evidence_item(UNKNOWN_INPUTS_EVIDENCE_KEY, sorted(set(unknown_inputs)))
+
+
+def fail_closed_or_undecided(
+    context: RuleEvaluationContext,
+    *,
+    rule_id: str,
+    worst_case: SeverityReasoning,
+    affected_resources: Sequence[str],
+    unknown_inputs: Sequence[str],
+    build_finding: Callable[[], Finding],
+) -> Finding | None:
+    """Apply the unknown-input policy for a path finding whose other links are established.
+
+    ``worst_case`` is the severity the path would have if the unknown input took its
+    most permissive value. A high worst case fails closed: ``build_finding`` is called
+    and its finding returned, and it should carry :func:`unknown_input_evidence`.
+    Anything lower is recorded as undecided and no finding is returned.
+    """
+    if worst_case.severity is Severity.HIGH:
+        return build_finding()
+    context.undecided.record(rule_id=rule_id, affected_resources=affected_resources, unknown_inputs=unknown_inputs)
+    return None
 
 
 def build_undecided_rule_observations(

@@ -10,13 +10,12 @@ from tfstride.analysis.finding_helpers import (
 from tfstride.analysis.resource_concepts import IAM_POLICY_RESOURCE_TYPES, WORKLOAD_RESOURCE_TYPES
 from tfstride.analysis.role_helpers import resolve_workload_role
 from tfstride.analysis.rule_definitions import RuleEvaluationContext
-from tfstride.analysis.undecided import unknown_input_evidence
+from tfstride.analysis.undecided import fail_closed_or_undecided, unknown_input_evidence
 from tfstride.models import (
     BoundaryType,
     Finding,
     IAMPolicyStatement,
     NormalizedResource,
-    Severity,
 )
 from tfstride.providers.aws.resource_facts import aws_facts
 
@@ -175,43 +174,42 @@ class AwsIamRuleDetectors:
         trust_boundary_id: str | None,
         unknown_inputs: list[str],
     ) -> Finding | None:
-        """Fail closed on a workload-to-role path whose permission policy is unknown.
+        """Workload-to-role path whose permission policy is unknown.
 
-        The workload and its role are established; only the policy is open. Score the
-        path as if the unknown policy granted every action. If that worst case is high,
-        report the finding with `unknown_inputs` evidence. Otherwise record the rule as
-        undecided.
+        The workload and its role are established; only the policy is open, so the worst
+        case is scored as if the policy granted every action.
         """
-        severity_reasoning = build_severity_reasoning(
+        worst_case = build_severity_reasoning(
             internet_exposure=workload.public_exposure,
             privilege_breadth=2,
             data_sensitivity=1,
             lateral_movement=1,
             blast_radius=2,
         )
-        if severity_reasoning.severity is not Severity.HIGH:
-            context.undecided.record(
-                rule_id=rule_id,
-                affected_resources=[workload.address, role.address],
-                unknown_inputs=unknown_inputs,
-            )
-            return None
-        return self._finding_factory.build(
+        affected_resources = [workload.address, role.address]
+        return fail_closed_or_undecided(
+            context,
             rule_id=rule_id,
-            severity=severity_reasoning.severity,
-            affected_resources=[workload.address, role.address],
-            trust_boundary_id=trust_boundary_id,
-            rationale=(
-                f"{workload.display_name} runs with credentials from {role.display_name}, whose permission "
-                "policy is only known after apply. tfSTRIDE cannot rule out sensitive privileges such as "
-                "secret reads, decryption, or role chaining, so this path is reported at its worst-case "
-                "severity until the policy is known at plan time."
+            worst_case=worst_case,
+            affected_resources=affected_resources,
+            unknown_inputs=unknown_inputs,
+            build_finding=lambda: self._finding_factory.build(
+                rule_id=rule_id,
+                severity=worst_case.severity,
+                affected_resources=affected_resources,
+                trust_boundary_id=trust_boundary_id,
+                rationale=(
+                    f"{workload.display_name} runs with credentials from {role.display_name}, whose permission "
+                    "policy is only known after apply. tfSTRIDE cannot rule out sensitive privileges such as "
+                    "secret reads, decryption, or role chaining, so this path is reported at its worst-case "
+                    "severity until the policy is known at plan time."
+                ),
+                evidence=collect_evidence(
+                    unknown_input_evidence(unknown_inputs),
+                    evidence_item("public_exposure_reasons", workload.public_exposure_reasons),
+                ),
+                severity_reasoning=worst_case,
             ),
-            evidence=collect_evidence(
-                unknown_input_evidence(unknown_inputs),
-                evidence_item("public_exposure_reasons", workload.public_exposure_reasons),
-            ),
-            severity_reasoning=severity_reasoning,
         )
 
 

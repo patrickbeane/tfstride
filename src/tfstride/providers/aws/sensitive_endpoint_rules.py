@@ -14,7 +14,8 @@ from tfstride.analysis.finding_helpers import (
 from tfstride.analysis.resource_concepts import WORKLOAD_RESOURCE_TYPES
 from tfstride.analysis.role_helpers import resolve_workload_role
 from tfstride.analysis.rule_definitions import RuleEvaluationContext
-from tfstride.models import Finding, IAMPolicyStatement, NormalizedResource
+from tfstride.analysis.undecided import fail_closed_or_undecided, unknown_input_evidence
+from tfstride.models import Finding, IAMPolicyStatement, NormalizedResource, SeverityReasoning
 from tfstride.providers.aws.policy_documents import parse_policy_statements
 from tfstride.providers.aws.resource_facts import AwsResourceFacts, aws_facts
 from tfstride.providers.aws.vpc_endpoint_index import AwsVpcEndpointIndex, build_aws_vpc_endpoint_index
@@ -188,7 +189,8 @@ class AwsSensitiveEndpointRuleDetectors:
             if role is None:
                 continue
             dependency = _service_dependency(role, service)
-            if dependency is None:
+            unknown_inputs = aws_facts(role).iam_policy_unknown_inputs
+            if dependency is None and not unknown_inputs:
                 continue
             if service.has_endpoint(endpoint_index, workload.vpc_id, workload):
                 continue
@@ -207,6 +209,20 @@ class AwsSensitiveEndpointRuleDetectors:
                 lateral_movement=1,
                 blast_radius=1,
             )
+            if dependency is None:
+                finding = self._unknown_policy_finding(
+                    context,
+                    rule_id,
+                    workload=workload,
+                    role=role,
+                    service=service,
+                    endpoint_index=endpoint_index,
+                    worst_case=severity_reasoning,
+                    unknown_inputs=unknown_inputs,
+                )
+                if finding is not None:
+                    findings.append(finding)
+                continue
             findings.append(
                 self._finding_factory.build(
                     rule_id=rule_id,
@@ -235,6 +251,54 @@ class AwsSensitiveEndpointRuleDetectors:
                 )
             )
         return findings
+
+    def _unknown_policy_finding(
+        self,
+        context: RuleEvaluationContext,
+        rule_id: str,
+        *,
+        workload: NormalizedResource,
+        role: NormalizedResource,
+        service: _SensitiveEndpointService,
+        endpoint_index: AwsVpcEndpointIndex,
+        worst_case: SeverityReasoning,
+        unknown_inputs: list[str],
+    ) -> Finding | None:
+        """Missing-endpoint path whose only open link is the unknown role policy.
+
+        The workload, its role, and the missing endpoint are established; whether the
+        policy uses this service is not. The rule's severity does not depend on the
+        policy, so the computed severity is already the worst case.
+        """
+        affected_resources = [workload.address, role.address]
+        return fail_closed_or_undecided(
+            context,
+            rule_id=rule_id,
+            worst_case=worst_case,
+            affected_resources=affected_resources,
+            unknown_inputs=unknown_inputs,
+            build_finding=lambda: self._finding_factory.build(
+                rule_id=rule_id,
+                severity=worst_case.severity,
+                affected_resources=affected_resources,
+                trust_boundary_id=None,
+                rationale=(
+                    f"{workload.display_name} runs in a VPC without a {service.display_name} VPC endpoint, and "
+                    f"the permission policy of {role.display_name} is only known after apply. tfSTRIDE cannot "
+                    f"rule out {service.display_name} use, so this path is reported at its worst-case severity "
+                    "until the policy is known at plan time."
+                ),
+                evidence=collect_evidence(
+                    unknown_input_evidence(unknown_inputs),
+                    evidence_item("target_workload", _workload_evidence(workload)),
+                    evidence_item(
+                        "vpc_endpoint_coverage",
+                        _endpoint_coverage_evidence(endpoint_index, workload.vpc_id, service, source=workload),
+                    ),
+                ),
+                severity_reasoning=worst_case,
+            ),
+        )
 
 
 @dataclass(frozen=True, slots=True)
