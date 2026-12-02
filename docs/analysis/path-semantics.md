@@ -21,6 +21,24 @@ For structured-data paths, protection controls can make topology deletion incomp
 
 For messaging paths, delivery and replay posture qualifies impact without proving payload retrieval, successful removal, topology deletion, replay, or recovery. Only modeled queue, topic, subscription, and namespace deletion belongs to this path family; broader service or account destruction remains outside it. See [Messaging Paths](messaging-paths.md) for provider-native boundaries.
 
+## Unknown security inputs
+
+A value Terraform only knows after apply (a policy built with `jsonencode()` over a new ARN, a reference to a resource created in the same plan) must not make a rule go quiet, because a quiet rule lets the policy gate pass with no explanation. When a rule cannot decide because a security input is unknown, it does one of two things:
+
+* **Fail closed:** for high-severity path findings. When every other link of the path is established and only the unknown input is open, the rule scores the path as if the unknown input took its most permissive value. If that worst case is high, the finding is reported at that severity with `unknown_inputs` evidence, and `--fail-on high` fails until the value is known.
+* **Observe:** for everything else. The rule reports an `analysis-uncertainty` observation titled ``Rule `<rule-id>` was not evaluated: security input unknown at plan time``, with `rule_id`, `rule_title`, and `unknown_inputs` evidence, and no finding. Single-edge rules (where the unknown input is the whole finding, such as a role's trust policy) and path findings whose worst case is below high take this route.
+
+Known evidence still decides first. A wildcard or privileged grant in a known policy is reported as usual even when another policy on the same role is unknown. Disabled rules never run, so they never produce these observations. Values that are present but unrepresentable (unsupported conditions, malformed JSON) are a different kind of uncertainty and are not treated as unknown inputs.
+
+Coverage so far:
+
+| Rule | Unknown input | Handling |
+| --- | --- | --- |
+| `aws-role-trust-expansion`, `aws-role-trust-missing-narrowing` | `assume_role_policy` | Observe |
+| `aws-iam-wildcard-permissions`, `aws-iam-privileged-role-assignment` | role inline policies, `aws_iam_policy` / `aws_iam_role_policy` documents | Observe |
+| `aws-workload-role-sensitive-permissions` | the workload role's permission policies | Fail closed (worst case is always high) |
+| `aws-workload-{kms,s3,secretsmanager}-vpc-endpoint-missing` | the workload role's permission policies | Fail closed when the workload is public, otherwise observe |
+
 ## Audit-telemetry disruption
 
 Introduced in 0.4.40, this Repudiation path family models how compromise of a currently public workload could disrupt future audit/security telemetry recording or export for an exact plan-local target:
