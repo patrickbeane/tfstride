@@ -40,7 +40,13 @@ def normalize_artifact_registry_repository_iam_member(resource: TerraformResourc
         member=member,
         members=members,
         condition=condition,
-        bindings=_iam_bindings(role, members, condition=condition),
+        bindings=_iam_bindings(
+            role,
+            members,
+            condition=condition,
+            role_unknown=attribute_unknown(resource.unknown_values, GcpAttr.ROLE.key),
+            members_unknown=attribute_unknown(resource.unknown_values, GcpAttr.MEMBER.key),
+        ),
         uncertainties=uncertainties,
     )
 
@@ -57,7 +63,13 @@ def normalize_artifact_registry_repository_iam_binding(resource: TerraformResour
         member=None,
         members=members,
         condition=condition,
-        bindings=_iam_bindings(role, members, condition=condition),
+        bindings=_iam_bindings(
+            role,
+            members,
+            condition=condition,
+            role_unknown=attribute_unknown(resource.unknown_values, GcpAttr.ROLE.key),
+            members_unknown=attribute_unknown(resource.unknown_values, GcpAttr.MEMBERS.key),
+        ),
         uncertainties=uncertainties,
     )
 

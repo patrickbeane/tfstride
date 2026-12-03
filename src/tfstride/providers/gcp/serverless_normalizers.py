@@ -438,6 +438,8 @@ def _normalize_serverless_iam_member(
                 compact([member]),
                 condition=values.raw(GcpAttr.CONDITION),
                 condition_unknown=attribute_unknown(resource.unknown_values, GcpAttr.CONDITION.key),
+                role_unknown=attribute_unknown(resource.unknown_values, GcpAttr.ROLE.key),
+                members_unknown=attribute_unknown(resource.unknown_values, GcpAttr.MEMBER.key),
             ),
         },
     )
@@ -476,6 +478,8 @@ def _normalize_serverless_iam_binding(
                 members,
                 condition=values.raw(GcpAttr.CONDITION),
                 condition_unknown=attribute_unknown(resource.unknown_values, GcpAttr.CONDITION.key),
+                role_unknown=attribute_unknown(resource.unknown_values, GcpAttr.ROLE.key),
+                members_unknown=attribute_unknown(resource.unknown_values, GcpAttr.MEMBERS.key),
             ),
         },
     )
@@ -521,14 +525,25 @@ def _binding_identifier(target_reference: str | None, role: str | None, members:
 
 def _iam_bindings(
     role: str | None,
-    members: list[str],
+    members: list[str] | None,
     *,
     condition: Any = None,
     condition_unknown: bool = False,
+    role_unknown: bool = False,
+    members_unknown: bool = False,
 ) -> list[dict[str, object]]:
-    if not role or not members:
+    # Keep a binding whose role or members are unknown at plan time, marked with the
+    # same `role_state` / `members_state` as iam_normalizer_utils._iam_bindings, so
+    # rules can report it instead of never seeing it.
+    if not role and not role_unknown:
         return []
-    binding: dict[str, object] = {"role": role, "members": members}
+    if not members and not members_unknown:
+        return []
+    binding: dict[str, object] = {"role": role, "members": list(members or [])}
+    if role_unknown:
+        binding["role_state"] = "unknown"
+    if members_unknown:
+        binding["members_state"] = "unknown"
     normalized_condition = _condition(condition)
     if condition_unknown:
         binding["condition_state"] = "unknown"
