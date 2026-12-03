@@ -225,6 +225,52 @@ class GcpUnknownBindingObserveTests(unittest.TestCase):
         )
         self.assertNotIn(rule_id, undecided(result))
 
+    def test_privileged_role_with_unknown_member_is_still_reported(self) -> None:
+        rule_id = "gcp-project-iam-privileged-role"
+        result = analyze_with_unknown(NIGHTMARE, {"google_project_iam_member.public_owner": ["member"]})
+
+        finding = next(
+            item
+            for item in findings_for(result, rule_id)
+            if item.affected_resources == ["google_project_iam_member.public_owner"]
+        )
+        evidence = {item.key: item.values for item in finding.evidence}
+        self.assertEqual(finding.severity, Severity.HIGH)
+        self.assertEqual(evidence["iam_binding"], ["member=<unknown until apply>", "role=roles/owner"])
+        self.assertEqual(evidence["unknown_inputs"], ["google_project_iam_member.public_owner.member"])
+        self.assertNotIn(rule_id, undecided(result))
+        self.assertEqual(
+            undecided(result)["gcp-project-iam-broad-principal"]["unknown_inputs"],
+            ["google_project_iam_member.public_owner.member"],
+        )
+
+    def test_unknown_role_reports_privileged_role_rules_as_undecided(self) -> None:
+        cases = (
+            ("gcp-project-iam-privileged-role", "google_project_iam_member.public_owner"),
+            ("gcp-org-folder-iam-privileged-role", "google_folder_iam_member.folder_admin"),
+        )
+        for rule_id, address in cases:
+            with self.subTest(rule_id=rule_id):
+                result = analyze_with_unknown(NIGHTMARE, {address: ["role"]})
+
+                self.assertFalse(
+                    any(finding.affected_resources == [address] for finding in findings_for(result, rule_id))
+                )
+                self.assertEqual(undecided(result)[rule_id]["unknown_inputs"], [f"{address}.role"])
+
+    def test_unknown_custom_role_permissions_report_privileged_role_as_undecided(self) -> None:
+        rule_id = "gcp-project-iam-privileged-role"
+        known = findings_for(TfStride().analyze_plan(FIXTURES_DIR / "gcp" / BASELINE), rule_id)
+        result = analyze_with_unknown(BASELINE, {"google_project_iam_custom_role.deploy_admin": ["permissions"]})
+
+        self.assertEqual(
+            [finding.affected_resources for finding in known], [["google_project_iam_member.deploy_admin"]]
+        )
+        self.assertEqual(findings_for(result, rule_id), [])
+        observation = undecided(result)[rule_id]
+        self.assertEqual(observation["affected_resources"], ["google_project_iam_member.deploy_admin"])
+        self.assertEqual(observation["unknown_inputs"], ["google_project_iam_custom_role.deploy_admin.permissions"])
+
     def test_fully_known_fixtures_report_no_undecided_iam_rules(self) -> None:
         for fixture in (NIGHTMARE, BASELINE, "sample_gcp_plan.json", "sample_gcp_serverless_plan.json"):
             with self.subTest(fixture=fixture):

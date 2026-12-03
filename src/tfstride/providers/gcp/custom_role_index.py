@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 
 from tfstride.models import NormalizedResource
+from tfstride.providers.coercion import STATE_UNKNOWN
 from tfstride.providers.gcp.metadata import GcpResourceMetadata
 from tfstride.providers.gcp.resource_types import GCP_CUSTOM_ROLE_RESOURCE_TYPES
 from tfstride.providers.gcp.resource_utils import GCP_ROLE_REFERENCE_SUFFIXES, gcp_reference_key
@@ -19,6 +20,8 @@ from tfstride.providers.resource_reference_index import (
 class GcpCustomRoleIndex:
     _reference_index: ResourceReferenceIndex
     permissions_by_reference: Mapping[str, tuple[str, ...]]
+    # Custom roles whose `permissions` are only known after apply, mapped to that input.
+    unknown_permissions_by_reference: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
 
     def resolve(self, role: str | None) -> ResourceReferenceResolution:
         return self._reference_index.resolve(role)
@@ -34,8 +37,12 @@ def build_gcp_custom_role_index(resources: Iterable[NormalizedResource]) -> GcpC
         reference_key=_custom_role_reference_key,
     )
     permissions_by_reference: dict[str, tuple[str, ...]] = {}
+    unknown_permissions_by_reference: dict[str, str] = {}
     for reference, candidates in reference_index.resources_by_reference.items():
         if len(candidates) != 1:
+            continue
+        if candidates[0].get_metadata_field(GcpResourceMetadata.CUSTOM_ROLE_PERMISSIONS_STATE) == STATE_UNKNOWN:
+            unknown_permissions_by_reference[reference] = f"{candidates[0].address}.permissions"
             continue
         permissions = _custom_role_permissions(candidates[0])
         if permissions:
@@ -43,6 +50,7 @@ def build_gcp_custom_role_index(resources: Iterable[NormalizedResource]) -> GcpC
     return GcpCustomRoleIndex(
         _reference_index=reference_index,
         permissions_by_reference=MappingProxyType(permissions_by_reference),
+        unknown_permissions_by_reference=MappingProxyType(unknown_permissions_by_reference),
     )
 
 
@@ -50,6 +58,13 @@ def custom_role_permissions(role: str | None, custom_roles: GcpCustomRoleIndex) 
     if not role:
         return ()
     return custom_roles.permissions_by_reference.get(_custom_role_reference_key(role), ())
+
+
+def custom_role_unknown_permissions_input(role: str | None, custom_roles: GcpCustomRoleIndex) -> str | None:
+    """The unknown `permissions` input of the custom role `role` names, if any."""
+    if not role:
+        return None
+    return custom_roles.unknown_permissions_by_reference.get(_custom_role_reference_key(role))
 
 
 def custom_role_reference_keys(resource: NormalizedResource) -> set[str]:
