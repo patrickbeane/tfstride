@@ -13,6 +13,7 @@ from tfstride.providers.gcp.iam_access import (
     assess_gcp_sensitive_iam_member,
     gcp_iam_condition_evidence_values,
     gcp_iam_condition_limited_score,
+    undecided_iam_binding_inputs,
 )
 from tfstride.providers.gcp.indexes import gcp_org_policy_guardrail_index
 from tfstride.providers.gcp.org_policy_evidence import organization_guardrail_evidence
@@ -39,6 +40,7 @@ class GcpSensitiveResourceIamDetectors:
         seen: set[tuple[str, str, str]] = set()
         for resource in context.inventory.by_type(*_SENSITIVE_GCP_RESOURCE_TYPES):
             resource_facts = gcp_facts(resource)
+            resource_findings_before = len(findings)
             for binding in resource_facts.bindings:
                 role = str(binding.get("role") or "unknown role")
                 if not _is_sensitive_gcp_resource_role(resource, role):
@@ -105,7 +107,28 @@ class GcpSensitiveResourceIamDetectors:
                             severity_reasoning=severity_reasoning,
                         )
                     )
+            if len(findings) == resource_findings_before:
+                _record_undecided_external_access(context, rule_id, resource)
         return findings
+
+
+def _record_undecided_external_access(
+    context: RuleEvaluationContext,
+    rule_id: str,
+    resource: NormalizedResource,
+) -> None:
+    project = gcp_facts(resource).project
+    sources, unknown_inputs = undecided_iam_binding_inputs(
+        resource,
+        role_matches=lambda role: _is_sensitive_gcp_resource_role(resource, role),
+        member_matches=lambda member: assess_gcp_sensitive_iam_member(member, project) is not None,
+    )
+    if unknown_inputs:
+        context.undecided.record(
+            rule_id=rule_id,
+            affected_resources=dedupe_addresses([resource.address, *sources]),
+            unknown_inputs=unknown_inputs,
+        )
 
 
 def _is_sensitive_gcp_resource_role(resource: NormalizedResource, role: str) -> bool:

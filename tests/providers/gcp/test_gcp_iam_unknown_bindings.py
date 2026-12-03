@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
+from pathlib import Path
+from typing import Any
 
+from tests.helpers.paths import FIXTURES_DIR
 from tests.providers.gcp.normalizer_support import _terraform_resource
+from tfstride.app import TfStride
+from tfstride.models import AnalysisResult, Finding, Severity
 from tfstride.providers.gcp.iam_resource_normalizers import (
     normalize_artifact_registry_repository_iam_binding,
     normalize_artifact_registry_repository_iam_member,
@@ -96,6 +103,132 @@ class GcpUnknownBindingNormalizationTests(unittest.TestCase):
             normalized.get_metadata_field(GcpResourceMetadata.IAM_BINDINGS),
             [{"role": "roles/run.invoker", "members": ["allUsers"]}],
         )
+
+
+NIGHTMARE = "sample_gcp_nightmare_plan.json"
+BASELINE = "sample_gcp_baseline_plan.json"
+
+
+def analyze_with_unknown(fixture: str, unknown: dict[str, list[str]]) -> AnalysisResult:
+    """Analyze a GCP fixture with the given attributes of each address made unknown."""
+    payload = json.loads((FIXTURES_DIR / "gcp" / fixture).read_text(encoding="utf-8"))
+    resources = {item["address"]: item for item in payload["planned_values"]["root_module"]["resources"]}
+    changes = payload.setdefault("resource_changes", []) or []
+    payload["resource_changes"] = changes
+    for address, attributes in unknown.items():
+        for attribute in attributes:
+            resources[address]["values"].pop(attribute, None)
+        changes.append(
+            {
+                "address": address,
+                "change": {"actions": ["create"], "after_unknown": dict.fromkeys(attributes, True)},
+            }
+        )
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        plan_path = Path(tmp_dir) / "plan.json"
+        plan_path.write_text(json.dumps(payload), encoding="utf-8")
+        return TfStride(provider="gcp").analyze_plan(plan_path)
+
+
+def undecided(result: AnalysisResult) -> dict[str, dict[str, Any]]:
+    return {
+        observation.observation_id.removesuffix("-input-unknown"): {
+            "affected_resources": observation.affected_resources,
+            **{item.key: item.values for item in observation.evidence},
+        }
+        for observation in result.observations
+        if observation.observation_id.endswith("-input-unknown")
+    }
+
+
+def findings_for(result: AnalysisResult, rule_id: str) -> list[Finding]:
+    return [finding for finding in result.findings if finding.rule_id == rule_id]
+
+
+class GcpUnknownBindingObserveTests(unittest.TestCase):
+    def test_unknown_member_on_resource_bindings_reports_public_access_rules_as_undecided(self) -> None:
+        cases = (
+            (
+                "gcp-pubsub-public-access",
+                "google_pubsub_topic_iam_member.public_publisher",
+                ["member"],
+                "google_pubsub_topic_iam_member.public_publisher.member",
+            ),
+            (
+                "gcp-bigquery-public-access",
+                "google_bigquery_dataset_iam_binding.analytics_viewers",
+                ["members"],
+                "google_bigquery_dataset_iam_binding.analytics_viewers.members",
+            ),
+            (
+                "gcp-sensitive-resource-iam-external-access",
+                "google_secret_manager_secret_iam_member.public_accessor",
+                ["member"],
+                "google_secret_manager_secret_iam_member.public_accessor.member",
+            ),
+            (
+                "gcp-gcs-public-access",
+                "google_storage_bucket_iam_member.public_logs_reader",
+                ["member"],
+                "google_storage_bucket_iam_member.public_logs_reader.member",
+            ),
+            (
+                "gcp-cloud-run-public-invoker",
+                "google_cloud_run_v2_service_iam_member.public_invoker",
+                ["member"],
+                "google_cloud_run_v2_service_iam_member.public_invoker.member",
+            ),
+            (
+                "gcp-cloud-functions-public-invoker",
+                "google_cloudfunctions_function_iam_member.public_invoker",
+                ["member"],
+                "google_cloudfunctions_function_iam_member.public_invoker.member",
+            ),
+        )
+        for rule_id, address, attributes, unknown_input in cases:
+            with self.subTest(rule_id=rule_id):
+                known = findings_for(TfStride().analyze_plan(FIXTURES_DIR / "gcp" / NIGHTMARE), rule_id)
+                result = analyze_with_unknown(NIGHTMARE, {address: attributes})
+
+                self.assertLess(len(findings_for(result, rule_id)), len(known))
+                observation = undecided(result)[rule_id]
+                self.assertIn(address, observation["affected_resources"])
+                self.assertEqual(observation["unknown_inputs"], [unknown_input])
+
+    def test_unknown_role_with_non_broad_known_members_stays_quiet(self) -> None:
+        # The KMS decrypter's member is a foreign-project service account, not a public
+        # principal, so an unknown role cannot make the key publicly readable.
+        result = analyze_with_unknown(
+            NIGHTMARE,
+            {"google_kms_crypto_key_iam_member.partner_decrypter": ["role"]},
+        )
+
+        self.assertNotIn("gcp-pubsub-public-access", undecided(result))
+        self.assertIn("gcp-sensitive-resource-iam-external-access", undecided(result))
+
+    def test_public_access_prevention_keeps_worst_case_severity_with_unknown_member(self) -> None:
+        rule_id = "gcp-gcs-public-access-prevention-not-enforced"
+        address = "google_storage_bucket_iam_member.public_logs_reader"
+        known = findings_for(TfStride().analyze_plan(FIXTURES_DIR / "gcp" / NIGHTMARE), rule_id)
+        result = analyze_with_unknown(NIGHTMARE, {address: ["member"]})
+
+        public_bucket = next(finding for finding in known if finding.severity is Severity.MEDIUM)
+        finding = next(
+            item
+            for item in findings_for(result, rule_id)
+            if item.affected_resources == public_bucket.affected_resources
+        )
+        self.assertEqual(finding.severity, public_bucket.severity)
+        self.assertEqual(
+            {item.key: item.values for item in finding.evidence}["unknown_inputs"],
+            [f"{address}.member"],
+        )
+        self.assertNotIn(rule_id, undecided(result))
+
+    def test_fully_known_fixtures_report_no_undecided_iam_rules(self) -> None:
+        for fixture in (NIGHTMARE, BASELINE, "sample_gcp_plan.json", "sample_gcp_serverless_plan.json"):
+            with self.subTest(fixture=fixture):
+                self.assertEqual(undecided(TfStride().analyze_plan(FIXTURES_DIR / "gcp" / fixture)), {})
 
 
 if __name__ == "__main__":

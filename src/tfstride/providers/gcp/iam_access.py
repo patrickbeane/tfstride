@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -257,6 +257,34 @@ def broad_resource_iam_bindings(
             seen.add(key)
             matches.append((source, role, assessment.member, assessment, _binding_condition(binding)))
     return matches
+
+
+def undecided_iam_binding_inputs(
+    resource: NormalizedResource,
+    *,
+    role_matches: Callable[[str], bool],
+    member_matches: Callable[[str], bool],
+) -> tuple[list[str], list[str]]:
+    """Unknown bindings on ``resource`` that could still produce a rule's match.
+
+    A binding whose known role cannot match, or whose known members cannot match,
+    cannot change the outcome and is ignored. Returns the source addresses and the
+    unknown inputs of the bindings that remain.
+    """
+    sources: list[str] = []
+    inputs: list[str] = []
+    for binding in gcp_facts(resource).unknown_bindings:
+        if not binding.get("role_unknown") and not role_matches(str(binding.get("role") or "")):
+            continue
+        if not binding.get("members_unknown") and not any(
+            member_matches(member) for member in binding_members(binding)
+        ):
+            continue
+        source = str(binding.get("source") or "")
+        if source and source not in sources:
+            sources.append(source)
+        inputs.extend(value for value in binding.get("unknown_inputs", []) if value not in inputs)
+    return sources, inputs
 
 
 def iam_resource_binding_members(resource: NormalizedResource) -> list[tuple[str, str]]:

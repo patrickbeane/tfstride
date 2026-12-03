@@ -500,6 +500,11 @@ class GcpResourceMetadata:
     FIREWALL_DENY = DictListMetadataField("deny")
     FIREWALL_POLICY_MATCH = DictMetadataField("firewall_policy_match")
     IAM_BINDINGS = DictListMetadataField("iam_bindings")
+    # Bindings on a target whose role or members are only known after apply. Kept apart
+    # from IAM_BINDINGS so existing consumers only ever see decided bindings; rules use
+    # them to report that they could not decide. Entries: source, role, members, and
+    # unknown_inputs (`<source address>.<attribute>`).
+    UNKNOWN_IAM_BINDINGS = DictListMetadataField("unknown_iam_bindings")
     LOGGING_SINK_EXCLUSIONS = DictListMetadataField("logging_sink_exclusions")
     KMS_ENCRYPTION_DEPENDENCIES = RecordListMetadataField[GcpKmsEncryptionDependency]("kms_encryption_dependencies")
     KMS_IAM_GRANTS = RecordListMetadataField[GcpKmsIamGrant]("kms_iam_grants")

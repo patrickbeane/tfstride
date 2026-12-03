@@ -50,6 +50,10 @@ class GcpIamFacts(GcpBaseFacts):
         return self.get(GcpResourceMetadata.IAM_BINDINGS)
 
     @property
+    def unknown_bindings(self) -> list[dict[str, Any]]:
+        return self.get(GcpResourceMetadata.UNKNOWN_IAM_BINDINGS)
+
+    @property
     def custom_role_id(self) -> str | None:
         return self.get(GcpResourceMetadata.CUSTOM_ROLE_ID)
 

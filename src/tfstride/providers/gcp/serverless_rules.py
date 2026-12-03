@@ -7,6 +7,7 @@ from tfstride.providers.gcp.constants import PUBLIC_GCP_IAM_MEMBERS
 from tfstride.providers.gcp.iam_access import (
     gcp_iam_condition_evidence_values,
     gcp_iam_condition_limited_score,
+    undecided_iam_binding_inputs,
 )
 from tfstride.providers.gcp.indexes import gcp_org_policy_guardrail_index
 from tfstride.providers.gcp.org_policy_evidence import organization_guardrail_evidence
@@ -37,6 +38,7 @@ class GcpServerlessRuleDetectors:
             public_invokers = _cloud_run_public_invoker_bindings(service)
             invoker_iam_check_disabled = gcp_facts(service).cloud_run_invoker_iam_disabled is True
             if not service.public_exposure or (not public_invokers and not invoker_iam_check_disabled):
+                _record_undecided_public_invoker(context, rule_id, service, _CLOUD_RUN_PUBLIC_INVOKER_ROLES)
                 continue
             condition = _public_invoker_condition(public_invokers)
             severity_reasoning = guardrail_adjusted_severity_reasoning(
@@ -95,6 +97,7 @@ class GcpServerlessRuleDetectors:
         for function in context.inventory.by_type(*GCP_CLOUD_FUNCTION_RESOURCE_TYPES):
             public_invokers = _cloud_function_public_invoker_bindings(function)
             if not function.public_exposure or not public_invokers:
+                _record_undecided_public_invoker(context, rule_id, function, _CLOUD_FUNCTION_PUBLIC_INVOKER_ROLES)
                 continue
             condition = _public_invoker_condition(public_invokers)
             severity_reasoning = guardrail_adjusted_severity_reasoning(
@@ -159,6 +162,30 @@ def _cloud_run_public_access_rationale(
         "GCP principals. Unauthenticated internet clients can reach the service entry point without an "
         "organization-owned identity boundary."
     )
+
+
+def _record_undecided_public_invoker(
+    context: RuleEvaluationContext,
+    rule_id: str,
+    resource: NormalizedResource,
+    invoker_roles: frozenset[str],
+) -> None:
+    # Exposure needs public ingress and a public invoker. With ingress already public,
+    # an unknown binding that could grant an invoker role to a public member is the
+    # only open question, and that binding is the whole finding.
+    if not resource.public_access_configured:
+        return
+    sources, unknown_inputs = undecided_iam_binding_inputs(
+        resource,
+        role_matches=lambda role: role in invoker_roles,
+        member_matches=lambda member: member in PUBLIC_GCP_IAM_MEMBERS,
+    )
+    if unknown_inputs:
+        context.undecided.record(
+            rule_id=rule_id,
+            affected_resources=dedupe_addresses([resource.address, *sources]),
+            unknown_inputs=unknown_inputs,
+        )
 
 
 def _cloud_run_public_invoker_bindings(resource: NormalizedResource) -> list[tuple[str, str, str, dict | None]]:

@@ -3,10 +3,14 @@ from __future__ import annotations
 from tfstride.analysis.finding_helpers import (
     build_severity_reasoning,
     collect_evidence,
+    dedupe_addresses,
     evidence_item,
 )
 from tfstride.analysis.rule_definitions import RuleEvaluationContext
-from tfstride.models import BoundaryType, Finding
+from tfstride.analysis.undecided import unknown_input_evidence
+from tfstride.models import BoundaryType, Finding, NormalizedResource
+from tfstride.providers.gcp.constants import PUBLIC_GCP_IAM_MEMBERS
+from tfstride.providers.gcp.iam_access import undecided_iam_binding_inputs
 from tfstride.providers.gcp.indexes import gcp_org_policy_guardrail_index
 from tfstride.providers.gcp.org_policy_evidence import organization_guardrail_evidence
 from tfstride.providers.gcp.org_policy_guardrails import (
@@ -33,6 +37,15 @@ class GcpStorageRuleDetectors:
         findings: list[Finding] = []
         for bucket in context.inventory.by_type("google_storage_bucket"):
             if not bucket.public_exposure:
+                if not _gcs_public_access_prevention_enforced(gcp_facts(bucket).public_access_prevention):
+                    sources, unknown_inputs = _unknown_public_bucket_inputs(bucket)
+                    if unknown_inputs:
+                        # The binding is the whole finding, so the rule is undecided.
+                        context.undecided.record(
+                            rule_id=rule_id,
+                            affected_resources=dedupe_addresses([bucket.address, *sources]),
+                            unknown_inputs=unknown_inputs,
+                        )
                 continue
             boundary = context.boundary_index.get((BoundaryType.INTERNET_TO_SERVICE, "internet", bucket.address))
             severity_reasoning = guardrail_adjusted_severity_reasoning(
@@ -129,11 +142,15 @@ class GcpStorageRuleDetectors:
             bucket_facts = gcp_facts(bucket)
             if _gcs_public_access_prevention_enforced(bucket_facts.public_access_prevention):
                 continue
+            # The missing prevention is known; only whether the bucket is public yet can be
+            # unknown. Score that factor at its worst case so an unknown binding cannot
+            # lower the severity of a decided finding.
+            _, unknown_inputs = ([], []) if bucket.public_exposure else _unknown_public_bucket_inputs(bucket)
             severity_reasoning = guardrail_adjusted_severity_reasoning(
                 gcp_org_policy_guardrail_index(context.analysis_indexes),
                 bucket,
                 constraints=(ORG_POLICY_STORAGE_PUBLIC_ACCESS_PREVENTION,),
-                internet_exposure=bucket.public_exposure,
+                internet_exposure=bucket.public_exposure or bool(unknown_inputs),
                 privilege_breadth=0,
                 data_sensitivity=2,
                 lateral_movement=0,
@@ -159,6 +176,7 @@ class GcpStorageRuleDetectors:
                             ],
                         ),
                         evidence_item("public_exposure_reasons", bucket.public_exposure_reasons),
+                        unknown_input_evidence(unknown_inputs),
                         organization_guardrail_evidence(
                             gcp_org_policy_guardrail_index(context.analysis_indexes),
                             bucket,
@@ -367,3 +385,13 @@ def _gcs_retention_policy_evidence(bucket_facts: GcpResourceFacts) -> list[str]:
 
 def _gcs_public_access_prevention_enforced(value: str | None) -> bool:
     return str(value or "").strip().lower() == "enforced"
+
+
+def _unknown_public_bucket_inputs(bucket: NormalizedResource) -> tuple[list[str], list[str]]:
+    # Any role granted to a public member makes a bucket public (see bucket_exposure), so
+    # only the members can rule an unknown binding out.
+    return undecided_iam_binding_inputs(
+        bucket,
+        role_matches=lambda _role: True,
+        member_matches=lambda member: member in PUBLIC_GCP_IAM_MEMBERS,
+    )

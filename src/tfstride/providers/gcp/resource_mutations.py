@@ -137,12 +137,15 @@ class GcpResourceMutations:
         *,
         bindings: Sequence[Mapping[str, Any]],
         source_addresses: Sequence[str],
+        unknown_bindings: Sequence[Mapping[str, Any]] = (),
     ) -> None:
         facts = gcp_facts(self.resource)
         if bindings:
             facts.set(GcpResourceMetadata.IAM_BINDINGS, [dict(binding) for binding in bindings])
         if source_addresses:
             facts.extend(GcpResourceMetadata.RESOURCE_POLICY_SOURCE_ADDRESSES, list(source_addresses))
+        if unknown_bindings:
+            facts.set(GcpResourceMetadata.UNKNOWN_IAM_BINDINGS, [dict(binding) for binding in unknown_bindings])
 
     def set_firestore_iam_posture(
         self,

@@ -89,6 +89,7 @@ def _derive_sensitive_resource_iam_bindings(
     index: GcpResourceIndex,
 ) -> None:
     bindings: list[dict[str, Any]] = []
+    unknown_bindings: list[dict[str, Any]] = []
     source_addresses: list[str] = []
     for iam_resource in iam_resources:
         iam_facts = gcp_facts(iam_resource)
@@ -119,6 +120,7 @@ def _derive_sensitive_resource_iam_bindings(
             continue
         for binding in iam_bindings(iam_resource):
             if binding.get("role_state") == "unknown" or binding.get("members_state") == "unknown":
+                unknown_bindings.append(_unknown_binding(iam_resource, binding))
                 continue
             decorated_binding = {
                 "role": str(binding.get("role") or "unknown role"),
@@ -137,4 +139,23 @@ def _derive_sensitive_resource_iam_bindings(
     gcp_mutations(resource).set_sensitive_resource_iam_bindings(
         bindings=bindings,
         source_addresses=source_addresses,
+        unknown_bindings=unknown_bindings,
     )
+
+
+def _unknown_binding(iam_resource: NormalizedResource, binding: dict[str, Any]) -> dict[str, Any]:
+    role_unknown = binding.get("role_state") == "unknown"
+    members_unknown = binding.get("members_state") == "unknown"
+    members_attribute = "members" if iam_resource.resource_type.endswith("_iam_binding") else "member"
+    unknown_inputs = [
+        *([f"{iam_resource.address}.role"] if role_unknown else []),
+        *([f"{iam_resource.address}.{members_attribute}"] if members_unknown else []),
+    ]
+    return {
+        "source": iam_resource.address,
+        "role": None if role_unknown else binding.get("role"),
+        "members": [] if members_unknown else binding_members(binding),
+        "role_unknown": role_unknown,
+        "members_unknown": members_unknown,
+        "unknown_inputs": unknown_inputs,
+    }
