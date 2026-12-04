@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
 
 from tfstride.analysis.finding_helpers import (
     build_severity_reasoning,
@@ -15,12 +14,14 @@ from tfstride.providers.gcp.constants import PUBLIC_GCP_IAM_MEMBERS
 from tfstride.providers.gcp.custom_role_index import GcpCustomRoleIndex, custom_role_unknown_permissions_input
 from tfstride.providers.gcp.custom_roles import build_gcp_custom_role_index, custom_role_permissions
 from tfstride.providers.gcp.iam_access import (
+    UNKNOWN_MEMBER,
     assess_gcp_broad_iam_member,
     gcp_iam_condition_evidence_values,
     gcp_iam_condition_limited_score,
     iam_binding_condition,
     iam_resource_binding_members,
     org_folder_scope_description,
+    scoped_unknown_bindings,
 )
 from tfstride.providers.gcp.iam_role_risk import (
     custom_role_privilege_rationale,
@@ -33,12 +34,10 @@ from tfstride.providers.gcp.org_policy_guardrails import (
     ORG_POLICY_ALLOWED_MEMBER_DOMAINS,
 )
 from tfstride.providers.gcp.org_policy_severity import guardrail_adjusted_severity_reasoning
-from tfstride.providers.gcp.resource_facts import gcp_facts
 from tfstride.providers.gcp.resource_types import (
     GCP_ORG_FOLDER_IAM_RESOURCE_TYPES,
     GCP_PROJECT_IAM_RESOURCE_TYPES,
 )
-from tfstride.providers.gcp.resource_utils import binding_members
 
 
 class GcpScopedIamDetectors:
@@ -227,7 +226,7 @@ class GcpScopedIamDetectors:
         findings: list[Finding] = []
         undecided_inputs: list[str] = []
         grants = [(role, member, ()) for role, member in iam_resource_binding_members(binding)]
-        for unknown in _unknown_bindings(binding):
+        for unknown in scoped_unknown_bindings(binding):
             if unknown.role is None:
                 # The role could be privileged; the binding is the whole finding.
                 undecided_inputs.extend(unknown.inputs)
@@ -282,52 +281,9 @@ class GcpScopedIamDetectors:
         return findings
 
 
-UNKNOWN_MEMBER = "<unknown until apply>"
-
-
 def _record_unknown_members(context: RuleEvaluationContext, rule_id: str, binding: NormalizedResource) -> None:
     # Broad-principal rules key on the member alone, so an unknown member is the whole
     # finding and leaves the rule undecided.
-    inputs = [value for unknown in _unknown_bindings(binding) if not unknown.members for value in unknown.inputs]
+    inputs = [value for unknown in scoped_unknown_bindings(binding) if not unknown.members for value in unknown.inputs]
     if inputs:
         context.undecided.record(rule_id=rule_id, affected_resources=[binding.address], unknown_inputs=inputs)
-
-
-@dataclass(frozen=True, slots=True)
-class _UnknownBinding:
-    role: str | None
-    members: tuple[str, ...]
-    inputs: tuple[str, ...]
-
-
-def _unknown_bindings(resource: NormalizedResource) -> list[_UnknownBinding]:
-    """Bindings on a project, folder, or organization IAM resource with unknown role or members."""
-    members_attribute = "members" if resource.resource_type.endswith("_iam_binding") else "member"
-    unknown: list[_UnknownBinding] = []
-    for binding in gcp_facts(resource).bindings:
-        role_unknown = binding.get("role_state") == "unknown"
-        members_unknown = binding.get("members_state") == "unknown"
-        if not role_unknown and not members_unknown:
-            continue
-        if members_unknown:
-            unknown.append(
-                _UnknownBinding(
-                    role=None if role_unknown else str(binding.get("role") or "") or None,
-                    members=(),
-                    inputs=tuple(
-                        [
-                            *([f"{resource.address}.role"] if role_unknown else []),
-                            f"{resource.address}.{members_attribute}",
-                        ]
-                    ),
-                )
-            )
-        else:
-            unknown.append(
-                _UnknownBinding(
-                    role=None,
-                    members=tuple(binding_members(binding)),
-                    inputs=(f"{resource.address}.role",),
-                )
-            )
-    return unknown

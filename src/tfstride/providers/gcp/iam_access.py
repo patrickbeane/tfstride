@@ -342,3 +342,47 @@ def _binding_condition(value: Mapping[str, Any] | None) -> Mapping[str, Any] | N
 
 def _expression_has_any(expression: str, tokens: tuple[str, ...]) -> bool:
     return any(token in expression for token in tokens)
+
+
+# Shown in place of a member that is only known after apply.
+UNKNOWN_MEMBER = "<unknown until apply>"
+
+
+@dataclass(frozen=True, slots=True)
+class ScopedUnknownBinding:
+    role: str | None
+    members: tuple[str, ...]
+    inputs: tuple[str, ...]
+
+
+def scoped_unknown_bindings(resource: NormalizedResource) -> list[ScopedUnknownBinding]:
+    """Bindings on a project, folder, or organization IAM resource with unknown role or members."""
+    members_attribute = "members" if resource.resource_type.endswith("_iam_binding") else "member"
+    unknown: list[ScopedUnknownBinding] = []
+    for binding in gcp_facts(resource).bindings:
+        role_unknown = binding.get("role_state") == "unknown"
+        members_unknown = binding.get("members_state") == "unknown"
+        if not role_unknown and not members_unknown:
+            continue
+        if members_unknown:
+            unknown.append(
+                ScopedUnknownBinding(
+                    role=None if role_unknown else str(binding.get("role") or "") or None,
+                    members=(),
+                    inputs=tuple(
+                        [
+                            *([f"{resource.address}.role"] if role_unknown else []),
+                            f"{resource.address}.{members_attribute}",
+                        ]
+                    ),
+                )
+            )
+        else:
+            unknown.append(
+                ScopedUnknownBinding(
+                    role=None,
+                    members=tuple(binding_members(binding)),
+                    inputs=(f"{resource.address}.role",),
+                )
+            )
+    return unknown
