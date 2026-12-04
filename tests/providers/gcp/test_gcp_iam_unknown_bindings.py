@@ -401,5 +401,35 @@ class GcpUnknownInheritedGrantTests(unittest.TestCase):
         self.assertEqual(undecided(result), {})
 
 
+class GcpPublicWorkloadUnknownInvokerTests(unittest.TestCase):
+    rule_id = "gcp-public-workload-sensitive-data-access"
+
+    def test_unknown_invoker_on_public_ingress_fails_closed_for_data_paths(self) -> None:
+        cases = (
+            ("google_cloud_run_v2_service.api", "google_cloud_run_v2_service_iam_member.public_invoker"),
+            ("google_cloudfunctions_function.worker", "google_cloudfunctions_function_iam_member.public_invoker"),
+        )
+        for workload, invoker in cases:
+            with self.subTest(workload=workload):
+                result = analyze_with_unknown("sample_gcp_serverless_plan.json", {invoker: ["member"]})
+
+                finding = next(
+                    item for item in findings_for(result, self.rule_id) if item.affected_resources[0] == workload
+                )
+                evidence = {item.key: item.values for item in finding.evidence}
+                self.assertEqual(finding.severity, Severity.HIGH)
+                self.assertEqual(evidence["unknown_inputs"], [f"{invoker}.member"])
+                self.assertIn(invoker, finding.affected_resources)
+                self.assertIn("only known after apply", finding.rationale)
+                self.assertNotIn(self.rule_id, undecided(result))
+
+    def test_known_public_workloads_have_no_unknown_input_evidence(self) -> None:
+        result = TfStride().analyze_plan(FIXTURES_DIR / "gcp" / "sample_gcp_serverless_plan.json")
+
+        for finding in findings_for(result, self.rule_id):
+            with self.subTest(workload=finding.affected_resources[0]):
+                self.assertNotIn("unknown_inputs", {item.key for item in finding.evidence})
+
+
 if __name__ == "__main__":
     unittest.main()

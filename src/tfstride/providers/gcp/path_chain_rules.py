@@ -10,12 +10,14 @@ from tfstride.analysis.finding_helpers import (
     evidence_item,
 )
 from tfstride.analysis.rule_definitions import RuleEvaluationContext
-from tfstride.models import BoundaryType, Finding, NormalizedResource, TrustBoundary
+from tfstride.analysis.undecided import unknown_input_evidence
+from tfstride.models import BoundaryType, Finding, NormalizedResource, Severity, TrustBoundary
 from tfstride.providers.gcp.analysis_indexes import gcp_gcs_grant_context
 from tfstride.providers.gcp.gcs_grant_evaluation import gcs_path_permissions
 from tfstride.providers.gcp.resource_decoration.cloud_run_gcs_access_paths import current_cloud_run_gcs_access_paths
 from tfstride.providers.gcp.resource_facts import gcp_facts
 from tfstride.providers.gcp.resource_types import GCP_CLOUD_RUN_RESOURCE_TYPES, GcpResourceType
+from tfstride.providers.gcp.serverless_rules import unknown_public_invoker_inputs
 
 _CloudRunDataPath = tuple[NormalizedResource, TrustBoundary | None, dict[str, Any] | None]
 
@@ -34,6 +36,16 @@ class GcpPathChainRuleDetectors:
         paths_by_workload: dict[str, list[_CloudRunDataPath]] = {}
         grant_context = gcp_gcs_grant_context(context.analysis_indexes, inventory)
         gcs_paths: dict[str, Sequence[Mapping[str, Any]]] = {}
+        # Serverless workloads with public ingress whose invoker binding is unknown. Every
+        # other link of their paths is established, so they are scored as public.
+        unknown_exposure: dict[str, tuple[list[str], list[str]]] = {}
+
+        def exposed(workload: NormalizedResource) -> bool:
+            if workload.public_exposure:
+                return True
+            if workload.address not in unknown_exposure:
+                unknown_exposure[workload.address] = unknown_public_invoker_inputs(workload)
+            return bool(unknown_exposure[workload.address][1])
 
         for boundary in context.boundary_index.values():
             if boundary.boundary_type != BoundaryType.WORKLOAD_TO_DATA_STORE:
@@ -44,7 +56,7 @@ class GcpPathChainRuleDetectors:
                 continue
             if workload.provider != "gcp" or data_store.provider != "gcp":
                 continue
-            if not workload.public_exposure or data_store.data_sensitivity != "sensitive":
+            if data_store.data_sensitivity != "sensitive" or not exposed(workload):
                 continue
 
             exact_cloud_run_path = _exact_cloud_run_secret_access_path(workload, data_store)
@@ -66,7 +78,7 @@ class GcpPathChainRuleDetectors:
         # Exact evaluated GCS read authority does not require a coarse topology
         # boundary. Inherited grants may have no such presentation edge at all.
         for workload in inventory.resources:
-            if workload.resource_type not in GCP_CLOUD_RUN_RESOURCE_TYPES or not workload.public_exposure:
+            if workload.resource_type not in GCP_CLOUD_RUN_RESOURCE_TYPES or not exposed(workload):
                 continue
             if workload.address not in gcs_paths:
                 gcs_paths[workload.address] = current_cloud_run_gcs_access_paths(
@@ -112,6 +124,10 @@ class GcpPathChainRuleDetectors:
                 if isinstance(custom := path.get("custom_role_evidence"), Mapping)
             ]
             policy_sources.extend(custom_role_sources)
+            exposure_sources, exposure_inputs = (
+                ([], []) if workload.public_exposure else unknown_exposure.get(workload.address, ([], []))
+            )
+            policy_sources.extend(exposure_sources)
             policy_sources = list(dict.fromkeys(policy_sources))
             cloud_run_secret_paths = [exact_path for _, _, exact_path in data_paths if exact_path is not None]
             workload_identities = gcp_facts(workload).identity_members
@@ -125,20 +141,35 @@ class GcpPathChainRuleDetectors:
             trust_boundary_id = (
                 data_paths[0][1].identifier if len(data_paths) == 1 and data_paths[0][1] is not None else None
             )
+            affected_resources = list(dict.fromkeys([workload.address, *data_store_addresses, *policy_sources]))
+            if exposure_inputs and severity_reasoning.severity is not Severity.HIGH:
+                context.undecided.record(
+                    rule_id=rule_id,
+                    affected_resources=affected_resources,
+                    unknown_inputs=exposure_inputs,
+                )
+                continue
+            exposure_description = (
+                "has public ingress, and whether its invoker binding admits public callers is only known "
+                "after apply. It is scored as internet-exposed until that is known. It"
+                if exposure_inputs
+                else "is internet-exposed and"
+            )
             findings.append(
                 self._finding_factory.build(
                     rule_id=rule_id,
                     severity=severity_reasoning.severity,
-                    affected_resources=list(dict.fromkeys([workload.address, *data_store_addresses, *policy_sources])),
+                    affected_resources=affected_resources,
                     trust_boundary_id=trust_boundary_id,
                     rationale=(
-                        f"{workload.display_name} is internet-exposed and runs with GCP workload identity "
+                        f"{workload.display_name} {exposure_description} runs with GCP workload identity "
                         f"{', '.join(workload_identities) or 'unknown service account'}. That identity can access "
                         f"{', '.join(data_store.display_name for data_store, _, _ in data_paths)}. A compromise of the "
                         "public workload can therefore become direct access to sensitive GCP data services."
                     ),
                     evidence=collect_evidence(
                         evidence_item("public_exposure_reasons", workload.public_exposure_reasons),
+                        unknown_input_evidence(exposure_inputs),
                         evidence_item("workload_identity", workload_identities),
                         evidence_item(
                             "workload_identity_scopes",
