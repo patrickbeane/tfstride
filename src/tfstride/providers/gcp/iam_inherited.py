@@ -9,7 +9,9 @@ from tfstride.analysis.finding_helpers import (
     evidence_item,
 )
 from tfstride.analysis.rule_definitions import RuleEvaluationContext
-from tfstride.models import Finding, NormalizedResource
+from tfstride.analysis.undecided import unknown_input_evidence
+from tfstride.models import Finding, NormalizedResource, Severity
+from tfstride.providers.gcp.custom_role_index import custom_role_unknown_permissions_input
 from tfstride.providers.gcp.custom_roles import (
     GcpCustomRoleIndex,
     build_gcp_custom_role_index,
@@ -23,6 +25,7 @@ from tfstride.providers.gcp.iam_access import (
     GCP_KMS_ACCESS_ROLES,
     GCP_PUBSUB_DATA_ACCESS_ROLES,
     GCP_SECRET_ACCESS_ROLES,
+    UNKNOWN_MEMBER,
     GcpIamMemberAssessment,
     assess_gcp_broad_iam_member,
     assess_gcp_sensitive_iam_member,
@@ -30,6 +33,7 @@ from tfstride.providers.gcp.iam_access import (
     gcp_iam_condition_limited_score,
     iam_binding_condition,
     iam_resource_binding_members,
+    scoped_unknown_bindings,
 )
 from tfstride.providers.gcp.iam_inheritance import (
     GCP_IAM_SCOPE_FOLDER,
@@ -129,11 +133,12 @@ class GcpInheritedIamDetectors:
                 continue
 
             for binding in sorted(iam_resources, key=lambda resource: resource.address):
-                for role, member in iam_resource_binding_members(binding):
-                    access_grants = _inherited_sensitive_resource_accesses(
-                        descendant_resources,
-                        role,
-                        custom_roles,
+                for grant in _inherited_grants(binding, custom_roles):
+                    role, member = grant.role, grant.member
+                    access_grants = (
+                        _worst_case_sensitive_resource_accesses(descendant_resources)
+                        if grant.role_unknown
+                        else _inherited_sensitive_resource_accesses(descendant_resources, role, custom_roles)
                     )
                     if not access_grants:
                         continue
@@ -142,12 +147,18 @@ class GcpInheritedIamDetectors:
                         continue
                     seen.add(finding_key)
 
-                    member_assessment = _assess_inherited_gcp_iam_member(member, descendant_resources)
-                    condition = iam_binding_condition(binding, role, member)
+                    member_assessment = (
+                        _WORST_CASE_MEMBER
+                        if grant.member_unknown
+                        else _assess_inherited_gcp_iam_member(member, descendant_resources)
+                    )
+                    condition = None if grant.unknown_inputs else iam_binding_condition(binding, role, member)
                     severity_reasoning = build_severity_reasoning(
                         internet_exposure=bool(member_assessment and member_assessment.is_public),
                         privilege_breadth=gcp_iam_condition_limited_score(
-                            _inherited_sensitive_resource_privilege_breadth(role, member_assessment),
+                            2
+                            if grant.role_unknown
+                            else _inherited_sensitive_resource_privilege_breadth(role, member_assessment),
                             condition,
                             floor=1,
                         ),
@@ -163,14 +174,24 @@ class GcpInheritedIamDetectors:
                             floor=0,
                         ),
                     )
+                    affected_resources = dedupe_addresses(
+                        [binding.address, *[access.resource_address for access in access_grants]]
+                    )
+                    # Access is decided by a known role; with an unknown role it is a worst-case
+                    # path that fails closed only when high.
+                    if grant.role_unknown and severity_reasoning.severity is not Severity.HIGH:
+                        context.undecided.record(
+                            rule_id=rule_id,
+                            affected_resources=affected_resources,
+                            unknown_inputs=grant.unknown_inputs,
+                        )
+                        continue
                     scope_description = _inherited_iam_scope_description(scope)
                     findings.append(
                         self._finding_factory.build(
                             rule_id=rule_id,
                             severity=severity_reasoning.severity,
-                            affected_resources=dedupe_addresses(
-                                [binding.address, *[grant.resource_address for grant in access_grants]]
-                            ),
+                            affected_resources=affected_resources,
                             trust_boundary_id=None,
                             rationale=(
                                 f"{binding.display_name} grants `{role}` to `{member}` at "
@@ -192,7 +213,7 @@ class GcpInheritedIamDetectors:
                                 ),
                                 evidence_item(
                                     "sensitive_descendants",
-                                    [_inherited_sensitive_resource_access_evidence(grant) for grant in access_grants],
+                                    [_inherited_sensitive_resource_access_evidence(access) for access in access_grants],
                                 ),
                                 evidence_item(
                                     "trust_scope",
@@ -203,6 +224,7 @@ class GcpInheritedIamDetectors:
                                     "custom_role_permissions",
                                     custom_role_permissions(role, custom_roles),
                                 ),
+                                unknown_input_evidence(grant.unknown_inputs),
                             ),
                             severity_reasoning=severity_reasoning,
                         )
@@ -238,9 +260,16 @@ class GcpInheritedIamDetectors:
                 continue
 
             for binding in sorted(iam_resources, key=lambda resource: resource.address):
-                for role, member in iam_resource_binding_members(binding):
-                    role_risk = _inherited_iam_role_risk(scope, role, custom_roles)
-                    member_assessment = _assess_inherited_gcp_iam_member(member, descendants)
+                for grant in _inherited_grants(binding, custom_roles):
+                    role, member = grant.role, grant.member
+                    known_role_risk = (
+                        None if grant.role_unknown else _inherited_iam_role_risk(scope, role, custom_roles)
+                    )
+                    known_member_assessment = (
+                        None if grant.member_unknown else _assess_inherited_gcp_iam_member(member, descendants)
+                    )
+                    role_risk = _WORST_CASE_ROLE_RISK if grant.role_unknown else known_role_risk
+                    member_assessment = _WORST_CASE_MEMBER if grant.member_unknown else known_member_assessment
                     if role_risk is None and member_assessment is None:
                         continue
                     finding_key = (binding.address, scope.label, role, member)
@@ -248,7 +277,7 @@ class GcpInheritedIamDetectors:
                         continue
                     seen.add(finding_key)
 
-                    condition = iam_binding_condition(binding, role, member)
+                    condition = None if grant.unknown_inputs else iam_binding_condition(binding, role, member)
                     severity_reasoning = build_severity_reasoning(
                         internet_exposure=bool(member_assessment and member_assessment.is_public),
                         privilege_breadth=gcp_iam_condition_limited_score(
@@ -264,14 +293,25 @@ class GcpInheritedIamDetectors:
                             floor=1,
                         ),
                     )
+                    affected_resources = dedupe_addresses(
+                        [binding.address, *[resource.address for resource in descendants]]
+                    )
+                    # The rule fires on a privileged role or a broad member. When neither known
+                    # part decides it, this is a worst-case path that fails closed only when high.
+                    decided = known_role_risk is not None or known_member_assessment is not None
+                    if not decided and severity_reasoning.severity is not Severity.HIGH:
+                        context.undecided.record(
+                            rule_id=rule_id,
+                            affected_resources=affected_resources,
+                            unknown_inputs=grant.unknown_inputs,
+                        )
+                        continue
                     scope_description = _inherited_iam_scope_description(scope)
                     findings.append(
                         self._finding_factory.build(
                             rule_id=rule_id,
                             severity=severity_reasoning.severity,
-                            affected_resources=dedupe_addresses(
-                                [binding.address, *[resource.address for resource in descendants]]
-                            ),
+                            affected_resources=affected_resources,
                             trust_boundary_id=None,
                             rationale=(
                                 f"{binding.display_name} grants `{role}` to `{member}` at "
@@ -313,11 +353,96 @@ class GcpInheritedIamDetectors:
                                     "custom_role_permissions",
                                     custom_role_permissions(role, custom_roles),
                                 ),
+                                unknown_input_evidence(grant.unknown_inputs),
                             ),
                             severity_reasoning=severity_reasoning,
                         )
                     )
         return findings
+
+
+@dataclass(frozen=True, slots=True)
+class _InheritedGrant:
+    role: str
+    member: str
+    role_unknown: bool = False
+    member_unknown: bool = False
+    unknown_inputs: tuple[str, ...] = ()
+
+
+_UNKNOWN_ROLE = "<unknown until apply>"
+_WORST_CASE_ROLE_RISK = "role is only known after apply; assessed as privileged"
+_WORST_CASE_MEMBER = assess_gcp_broad_iam_member("allUsers")
+
+
+def _inherited_grants(binding: NormalizedResource, custom_roles: GcpCustomRoleIndex) -> list[_InheritedGrant]:
+    """Every (role, member) grant on an ancestor IAM resource, including unknown ones.
+
+    An unknown role, or a custom role whose permissions are unknown, is marked
+    `role_unknown`; an unknown member is marked `member_unknown`. Rules score those
+    at their most permissive value.
+    """
+    unknown_bindings = scoped_unknown_bindings(binding)
+    unknown_role_members = {
+        member for unknown in unknown_bindings if unknown.role is None for member in unknown.members
+    }
+    grants: list[_InheritedGrant] = []
+    for role, member in iam_resource_binding_members(binding):
+        if role == "unknown role" and member in unknown_role_members:
+            continue
+        unknown_permissions = custom_role_unknown_permissions_input(role, custom_roles)
+        grants.append(
+            _InheritedGrant(
+                role=role,
+                member=member,
+                role_unknown=unknown_permissions is not None,
+                unknown_inputs=(unknown_permissions,) if unknown_permissions else (),
+            )
+        )
+    for unknown in unknown_bindings:
+        role = unknown.role or _UNKNOWN_ROLE
+        unknown_permissions = (
+            None if unknown.role is None else custom_role_unknown_permissions_input(role, custom_roles)
+        )
+        role_unknown = unknown.role is None or unknown_permissions is not None
+        inputs = (*unknown.inputs, *([unknown_permissions] if unknown_permissions else []))
+        if unknown.members:
+            grants.extend(
+                _InheritedGrant(role=role, member=member, role_unknown=role_unknown, unknown_inputs=inputs)
+                for member in unknown.members
+            )
+        else:
+            grants.append(
+                _InheritedGrant(
+                    role=role,
+                    member=UNKNOWN_MEMBER,
+                    role_unknown=role_unknown,
+                    member_unknown=True,
+                    unknown_inputs=inputs,
+                )
+            )
+    return grants
+
+
+def _worst_case_sensitive_resource_accesses(
+    descendants: tuple[NormalizedResource, ...],
+) -> list[_InheritedSensitiveResourceAccess]:
+    """Sensitive descendants an unknown role could reach, at their highest sensitivity."""
+    grants: list[_InheritedSensitiveResourceAccess] = []
+    for resource in descendants:
+        access_profile = _INHERITED_SENSITIVE_RESOURCE_ACCESS.get(resource.resource_type)
+        if access_profile is None:
+            continue
+        _, risk_label, data_sensitivity = access_profile
+        grants.append(
+            _InheritedSensitiveResourceAccess(
+                resource_address=resource.address,
+                resource_type=resource.resource_type,
+                risk=f"{risk_label} if the unknown role grants it",
+                data_sensitivity=data_sensitivity,
+            )
+        )
+    return sorted(grants, key=lambda grant: grant.resource_address)
 
 
 def _has_inherited_iam_blast_radius(

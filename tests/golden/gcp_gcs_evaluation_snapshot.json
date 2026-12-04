@@ -3,6 +3,28 @@
     "findings": [
       {
         "affected_resources": [
+          "google_project_iam_member.unknown_member",
+          "google_cloud_run_v2_service.w0",
+          "google_cloud_run_v2_service.w1",
+          "google_cloud_run_v2_service.w2",
+          "google_project.owner",
+          "google_storage_bucket.b0",
+          "google_storage_bucket.b1"
+        ],
+        "rule_id": "gcp-inherited-iam-blast-radius",
+        "sha256": "2aaf9e8b68997fd57ac89cd188a96c4961a3837c70a4435c752db43b33ff1983"
+      },
+      {
+        "affected_resources": [
+          "google_project_iam_member.unknown_member",
+          "google_storage_bucket.b0",
+          "google_storage_bucket.b1"
+        ],
+        "rule_id": "gcp-inherited-iam-sensitive-resource-access",
+        "sha256": "7772e756932eb098fe870b282e69b597444efff2becb9520f5085bcd76b3ef25"
+      },
+      {
+        "affected_resources": [
           "google_cloud_run_v2_service.w0"
         ],
         "rule_id": "gcp-cloud-run-public-invoker",

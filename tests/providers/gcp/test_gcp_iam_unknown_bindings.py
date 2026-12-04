@@ -302,7 +302,13 @@ class GcpUnknownBindingObserveTests(unittest.TestCase):
                 self.assertEqual(undecided(TfStride().analyze_plan(FIXTURES_DIR / "gcp" / fixture)), {})
 
 
+BLAST_RADIUS = "gcp-inherited-iam-blast-radius"
+SENSITIVE_ACCESS = "gcp-inherited-iam-sensitive-resource-access"
 SERVICE_ACCOUNT_EMAIL = {"references": ["google_service_account.web.email", "google_service_account.web"]}
+
+
+def _inherited(result: AnalysisResult, rule_id: str, source: str) -> Finding | None:
+    return next((item for item in findings_for(result, rule_id) if item.affected_resources[0] == source), None)
 
 
 class GcpInPlanServiceAccountMemberTests(unittest.TestCase):
@@ -333,6 +339,66 @@ class GcpInPlanServiceAccountMemberTests(unittest.TestCase):
             undecided(result)["gcp-pubsub-public-access"]["unknown_inputs"],
             [f"{source}.member"],
         )
+
+
+class GcpUnknownInheritedGrantTests(unittest.TestCase):
+    def test_known_privileged_role_with_unknown_member_is_decided_at_worst_case_severity(self) -> None:
+        source = "google_project_iam_member.public_owner"
+        result = analyze_with_unknown(NIGHTMARE, {source: ["member"]})
+
+        for rule_id in (BLAST_RADIUS, SENSITIVE_ACCESS):
+            with self.subTest(rule_id=rule_id):
+                finding = _inherited(result, rule_id, source)
+                assert finding is not None
+                evidence = {item.key: item.values for item in finding.evidence}
+                self.assertEqual(finding.severity, Severity.HIGH)
+                self.assertIn("member=<unknown until apply>", evidence["iam_binding"])
+                self.assertEqual(evidence["unknown_inputs"], [f"{source}.member"])
+
+    def test_unknown_member_on_non_privileged_grant_fails_closed(self) -> None:
+        # roles/viewer alone does not decide blast radius; an unknown member could be
+        # allUsers, and that worst case is high.
+        source = "google_project_iam_member.web_viewer"
+        known = _inherited(TfStride().analyze_plan(FIXTURES_DIR / "gcp" / "sample_gcp_plan.json"), BLAST_RADIUS, source)
+        result = analyze_with_unknown("sample_gcp_plan.json", {source: ["member"]})
+
+        finding = _inherited(result, BLAST_RADIUS, source)
+        assert known is not None and finding is not None
+        self.assertEqual(known.severity, Severity.MEDIUM)
+        self.assertEqual(finding.severity, Severity.HIGH)
+        self.assertEqual({item.key: item.values for item in finding.evidence}["unknown_inputs"], [f"{source}.member"])
+
+    def test_unknown_role_fails_closed_for_both_inherited_rules(self) -> None:
+        source = "google_project_iam_member.web_viewer"
+        result = analyze_with_unknown("sample_gcp_plan.json", {source: ["role"]})
+
+        for rule_id in (BLAST_RADIUS, SENSITIVE_ACCESS):
+            with self.subTest(rule_id=rule_id):
+                finding = _inherited(result, rule_id, source)
+                assert finding is not None
+                self.assertEqual(finding.severity, Severity.HIGH)
+                self.assertIn(
+                    "role=<unknown until apply>", {item.key: item.values for item in finding.evidence}["iam_binding"]
+                )
+
+    def test_unknown_member_from_an_in_plan_service_account_is_not_treated_as_public(self) -> None:
+        # `serviceAccount:${google_service_account.web.email}` is unknown on first apply but
+        # can never be allUsers, a domain, or a foreign-project identity.
+        source = "google_project_iam_member.web_viewer"
+        result = analyze_with_unknown(
+            "sample_gcp_plan.json",
+            {source: ["member"], "google_service_account.web": ["email", "member"]},
+            expressions={source: {"member": SERVICE_ACCOUNT_EMAIL}},
+        )
+
+        self.assertIsNone(_inherited(result, BLAST_RADIUS, source))
+        self.assertNotIn(BLAST_RADIUS, undecided(result))
+
+    def test_first_apply_service_account_binding_stays_quiet(self) -> None:
+        result = TfStride().analyze_plan(FIXTURES_DIR / "gcp" / "sample_gcp_first_apply_symbolic_plan.json")
+
+        self.assertIsNone(_inherited(result, BLAST_RADIUS, "google_project_iam_binding.runtime"))
+        self.assertEqual(undecided(result), {})
 
 
 if __name__ == "__main__":
