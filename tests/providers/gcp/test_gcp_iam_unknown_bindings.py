@@ -109,9 +109,34 @@ NIGHTMARE = "sample_gcp_nightmare_plan.json"
 BASELINE = "sample_gcp_baseline_plan.json"
 
 
-def analyze_with_unknown(fixture: str, unknown: dict[str, list[str]]) -> AnalysisResult:
-    """Analyze a GCP fixture with the given attributes of each address made unknown."""
+def analyze_with_unknown(
+    fixture: str,
+    unknown: dict[str, list[str]],
+    *,
+    expressions: dict[str, dict[str, Any]] | None = None,
+) -> AnalysisResult:
+    """Analyze a GCP fixture with the given attributes of each address made unknown.
+
+    `expressions` adds configuration expressions per address, as Terraform emits them
+    for references to other resources.
+    """
     payload = json.loads((FIXTURES_DIR / "gcp" / fixture).read_text(encoding="utf-8"))
+    if expressions:
+        # Real plans list every resource in `configuration`; references only resolve to
+        # resources that appear there.
+        entries = payload.setdefault("configuration", {}).setdefault("root_module", {}).setdefault("resources", [])
+        configured = {entry["address"]: entry for entry in entries}
+        for item in payload["planned_values"]["root_module"]["resources"]:
+            if item["address"] not in configured:
+                configured[item["address"]] = {
+                    "address": item["address"],
+                    "mode": "managed",
+                    "type": item["type"],
+                    "name": item["name"],
+                }
+                entries.append(configured[item["address"]])
+        for address, resource_expressions in expressions.items():
+            configured[address].setdefault("expressions", {}).update(resource_expressions)
     resources = {item["address"]: item for item in payload["planned_values"]["root_module"]["resources"]}
     changes = payload.setdefault("resource_changes", []) or []
     payload["resource_changes"] = changes
@@ -275,6 +300,39 @@ class GcpUnknownBindingObserveTests(unittest.TestCase):
         for fixture in (NIGHTMARE, BASELINE, "sample_gcp_plan.json", "sample_gcp_serverless_plan.json"):
             with self.subTest(fixture=fixture):
                 self.assertEqual(undecided(TfStride().analyze_plan(FIXTURES_DIR / "gcp" / fixture)), {})
+
+
+SERVICE_ACCOUNT_EMAIL = {"references": ["google_service_account.web.email", "google_service_account.web"]}
+
+
+class GcpInPlanServiceAccountMemberTests(unittest.TestCase):
+    def test_in_plan_service_account_member_does_not_leave_public_access_undecided(self) -> None:
+        source = "google_pubsub_topic_iam_member.public_publisher"
+        result = analyze_with_unknown(
+            NIGHTMARE,
+            {source: ["member"], "google_service_account.web": ["email", "member"]},
+            expressions={source: {"member": SERVICE_ACCOUNT_EMAIL}},
+        )
+
+        self.assertNotIn("gcp-pubsub-public-access", undecided(result))
+        self.assertFalse(
+            any(source in finding.affected_resources for finding in findings_for(result, "gcp-pubsub-public-access"))
+        )
+
+    def test_unknown_member_referencing_a_non_service_account_stays_unknown(self) -> None:
+        source = "google_pubsub_topic_iam_member.public_publisher"
+        result = analyze_with_unknown(
+            NIGHTMARE,
+            {source: ["member"]},
+            expressions={
+                source: {"member": {"references": ["google_pubsub_topic.events.name", "google_pubsub_topic.events"]}}
+            },
+        )
+
+        self.assertEqual(
+            undecided(result)["gcp-pubsub-public-access"]["unknown_inputs"],
+            [f"{source}.member"],
+        )
 
 
 if __name__ == "__main__":

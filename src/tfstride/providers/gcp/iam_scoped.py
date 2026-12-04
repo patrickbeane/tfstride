@@ -232,7 +232,7 @@ class GcpScopedIamDetectors:
                 undecided_inputs.extend(unknown.inputs)
             else:
                 # The role is known and the finding does not depend on who holds it.
-                grants.append((unknown.role, UNKNOWN_MEMBER, unknown.inputs))
+                grants.extend((unknown.role, member, unknown.inputs) for member in unknown.members or (UNKNOWN_MEMBER,))
         for role, member, unknown_inputs in grants:
             risk = role_risk(role, custom_roles)
             if risk is None:
@@ -240,7 +240,7 @@ class GcpScopedIamDetectors:
                 if unknown_permissions:
                     undecided_inputs.extend([unknown_permissions, *unknown_inputs])
                 continue
-            condition = None if member == UNKNOWN_MEMBER else iam_binding_condition(binding, role, member)
+            condition = None if unknown_inputs else iam_binding_condition(binding, role, member)
             severity_reasoning = build_severity_reasoning(
                 internet_exposure=False,
                 privilege_breadth=gcp_iam_condition_limited_score(2, condition, floor=1),

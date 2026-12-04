@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from tfstride.models import NormalizedResource
+from tfstride.providers.gcp.iam_access import in_plan_service_account_members
 from tfstride.providers.gcp.resource_decoration.iam import (
     iam_bindings,
     resolve_resource_iam_target,
@@ -147,6 +148,9 @@ def _unknown_binding(iam_resource: NormalizedResource, binding: dict[str, Any]) 
     role_unknown = binding.get("role_state") == "unknown"
     members_unknown = binding.get("members_state") == "unknown"
     members_attribute = "members" if iam_resource.resource_type.endswith("_iam_binding") else "member"
+    service_account_members = (
+        in_plan_service_account_members(iam_resource, members_attribute) if members_unknown else ()
+    )
     unknown_inputs = [
         *([f"{iam_resource.address}.role"] if role_unknown else []),
         *([f"{iam_resource.address}.{members_attribute}"] if members_unknown else []),
@@ -154,8 +158,10 @@ def _unknown_binding(iam_resource: NormalizedResource, binding: dict[str, Any]) 
     return {
         "source": iam_resource.address,
         "role": None if role_unknown else binding.get("role"),
-        "members": [] if members_unknown else binding_members(binding),
+        # Members resolved to in-plan service accounts are known identities for rule
+        # purposes, even though their values are only known after apply.
+        "members": list(service_account_members) if members_unknown else binding_members(binding),
         "role_unknown": role_unknown,
-        "members_unknown": members_unknown,
+        "members_unknown": members_unknown and not service_account_members,
         "unknown_inputs": unknown_inputs,
     }

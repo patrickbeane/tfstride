@@ -4,7 +4,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from tfstride.models import NormalizedResource
+from tfstride.models import NormalizedResource, TerraformReferenceResolutionState
 from tfstride.providers.gcp.constants import PUBLIC_GCP_IAM_MEMBERS
 from tfstride.providers.gcp.resource_facts import gcp_facts
 from tfstride.providers.gcp.resource_utils import binding_members
@@ -346,10 +346,36 @@ def _expression_has_any(expression: str, tokens: tuple[str, ...]) -> bool:
 
 # Shown in place of a member that is only known after apply.
 UNKNOWN_MEMBER = "<unknown until apply>"
+_SERVICE_ACCOUNT_IDENTITY_REFERENCE_SUFFIXES = (".email", ".member")
+
+
+def in_plan_service_account_members(resource: NormalizedResource, attribute: str) -> tuple[str, ...]:
+    """Placeholder members for an unknown member value built from in-plan service accounts.
+
+    `serviceAccount:${google_service_account.x.email}` is unknown until the account
+    exists, but its configuration expression resolves symbolically to that account.
+    Such a member is an in-plan workload identity: never public, domain-wide, or in a
+    foreign project. Returns `serviceAccount:<address>` per account, or nothing when
+    the expression references anything else.
+    """
+    for resolution in resource.reference_resolutions:
+        if resolution.path != (attribute,) or resolution.state is not TerraformReferenceResolutionState.SYMBOLIC:
+            continue
+        targets = resolution.targets
+        if targets and all(
+            target.address.rsplit(".", 2)[-2] == "google_service_account"
+            and target.reference.endswith(_SERVICE_ACCOUNT_IDENTITY_REFERENCE_SUFFIXES)
+            for target in targets
+        ):
+            return tuple(dict.fromkeys(f"serviceAccount:{target.address}" for target in targets))
+    return ()
 
 
 @dataclass(frozen=True, slots=True)
 class ScopedUnknownBinding:
+    """An unknown binding. `role` is None when the role is unknown; `members` is empty
+    when the members are unknown and not resolved to in-plan service accounts."""
+
     role: str | None
     members: tuple[str, ...]
     inputs: tuple[str, ...]
@@ -368,7 +394,7 @@ def scoped_unknown_bindings(resource: NormalizedResource) -> list[ScopedUnknownB
             unknown.append(
                 ScopedUnknownBinding(
                     role=None if role_unknown else str(binding.get("role") or "") or None,
-                    members=(),
+                    members=in_plan_service_account_members(resource, members_attribute),
                     inputs=tuple(
                         [
                             *([f"{resource.address}.role"] if role_unknown else []),
