@@ -38,6 +38,15 @@ Coverage so far:
 | `aws-iam-wildcard-permissions`, `aws-iam-privileged-role-assignment` | role inline policies, `aws_iam_policy` / `aws_iam_role_policy` documents | Observe |
 | `aws-workload-role-sensitive-permissions` | the workload role's permission policies | Fail closed (worst case is always high) |
 | `aws-workload-{kms,s3,secretsmanager}-vpc-endpoint-missing` | the workload role's permission policies | Fail closed when the workload is public, otherwise observe |
+| `gcp-{pubsub,bigquery,gcs}-public-access`, `gcp-sensitive-resource-iam-external-access` | binding `member` / `members` / `role` on the resource | Observe |
+| `gcp-cloud-run-public-invoker`, `gcp-cloud-functions-public-invoker` | invoker binding `member` / `role`, when ingress is already public | Observe |
+| `gcp-gcs-public-access-prevention-not-enforced` | bucket binding members | Decided; exposure scored at worst case |
+| `gcp-project-iam-privileged-role`, `gcp-org-folder-iam-privileged-role` | `role`, custom-role `permissions` | Observe (an unknown member with a known privileged role is still reported) |
+| `gcp-project-iam-broad-principal`, `gcp-org-folder-iam-broad-principal` | `member` / `members` | Observe |
+| `gcp-inherited-iam-blast-radius`, `gcp-inherited-iam-sensitive-resource-access` | ancestor grant `role` / `member`, custom-role `permissions` | Decided at worst case when known parts decide it; otherwise fail closed when high, else observe |
+| `gcp-public-workload-sensitive-data-access` | invoker binding of a workload with public ingress | Fail closed |
+
+An unknown GCP member whose configuration expression resolves symbolically to in-plan `google_service_account` resources (`serviceAccount:${google_service_account.x.email}`) is treated as that service account, not as an arbitrary principal: it can never be public, domain-wide, or in a foreign project.
 
 ## Audit-telemetry disruption
 
