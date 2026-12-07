@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 
 from tfstride.models import NormalizedResource
 from tfstride.providers.aws.load_balancer_forwarding import action_target_references
@@ -12,7 +13,34 @@ from tfstride.providers.aws.reference_resolution import (
 )
 from tfstride.providers.aws.resource_facts import aws_facts
 from tfstride.providers.aws.resource_index import AwsDecorationContext
+from tfstride.providers.aws.resource_mutations import aws_mutations
 from tfstride.resource_metadata import MetadataField
+
+_SECURITY_GROUP_TARGET = (frozenset({"aws_security_group"}), frozenset({".id"}))
+_SUBNET_TARGET = (frozenset({"aws_subnet"}), frozenset({".id"}))
+_ROLE_TARGET = (frozenset({"aws_iam_role"}), frozenset({".arn"}))
+_WorkloadLink = tuple[str, tuple[str | int, ...], tuple[frozenset[str], frozenset[str]]]
+# (NormalizedResource field, configuration path, (target types, reference suffixes))
+_WORKLOAD_LINKS: dict[str, tuple[_WorkloadLink, ...]] = {
+    "aws_instance": (
+        ("security_group_ids", ("vpc_security_group_ids",), _SECURITY_GROUP_TARGET),
+        ("subnet_ids", ("subnet_id",), _SUBNET_TARGET),
+    ),
+    "aws_db_instance": (("security_group_ids", ("vpc_security_group_ids",), _SECURITY_GROUP_TARGET),),
+    "aws_lb": (
+        ("security_group_ids", ("security_groups",), _SECURITY_GROUP_TARGET),
+        ("subnet_ids", ("subnets",), _SUBNET_TARGET),
+    ),
+    "aws_lambda_function": (
+        ("security_group_ids", ("vpc_config", 0, "security_group_ids"), _SECURITY_GROUP_TARGET),
+        ("subnet_ids", ("vpc_config", 0, "subnet_ids"), _SUBNET_TARGET),
+        ("attached_role_arns", ("role",), _ROLE_TARGET),
+    ),
+    "aws_ecs_service": (
+        ("security_group_ids", ("network_configuration", 0, "security_groups"), _SECURITY_GROUP_TARGET),
+        ("subnet_ids", ("network_configuration", 0, "subnets"), _SUBNET_TARGET),
+    ),
+}
 
 
 class ResolveAwsSymbolicRelationshipsStage:
@@ -36,7 +64,89 @@ class ResolveAwsSymbolicRelationshipsStage:
                 self._resolve_kms_key_policy(resource, context)
             elif resource.resource_type in {"aws_sqs_queue", "aws_sqs_queue_redrive_policy"}:
                 self._resolve_sqs_redrive_policy(resource, context)
+            elif resource.resource_type in {"aws_iam_role_policy", "aws_iam_role_policy_attachment"}:
+                self._resolve_role_policy_links(resource, context)
+            elif resource.resource_type == "aws_security_group":
+                self._resolve_inline_security_group_sources(resource, context)
+            self._resolve_workload_links(resource, context)
             self._resolve_direct_kms_reference(resource, context)
+
+    def _resolve_workload_links(self, resource: NormalizedResource, context: AwsDecorationContext) -> None:
+        # A workload's security groups, subnets, and role are usually created in the same
+        # plan, so their ids are unknown on a first apply. Fill each unset link from an
+        # exact symbolic reference so every downstream index and rule sees it.
+        for field, path, (resource_types, suffixes) in _WORKLOAD_LINKS.get(resource.resource_type, ()):
+            if getattr(resource, field):
+                continue
+            targets = [
+                target
+                for _, target in symbolic_reference_target_records(
+                    resource,
+                    context.index,
+                    paths=(path,),
+                    expected_resource_types=resource_types,
+                    expected_reference_suffixes=suffixes,
+                )
+            ]
+            if not targets:
+                continue
+            references = tuple(resource_reference_value(target) for target in targets)
+            if field == "attached_role_arns":
+                for reference in references:
+                    aws_mutations(resource).attach_role_arn(reference)
+            else:
+                setattr(resource, field, references)
+
+    def _resolve_role_policy_links(self, resource: NormalizedResource, context: AwsDecorationContext) -> None:
+        facts = aws_facts(resource)
+        if not facts.role_reference:
+            role = symbolic_reference_target(
+                resource,
+                context.index,
+                "role",
+                expected_resource_types={"aws_iam_role"},
+                expected_reference_suffixes={".name", ".id", ".arn"},
+            )
+            if role is not None:
+                facts.set(AwsResourceMetadata.ROLE_REFERENCE, resource_reference_value(role))
+        if resource.resource_type == "aws_iam_role_policy_attachment" and not facts.policy_arn:
+            policy = symbolic_reference_target(
+                resource,
+                context.index,
+                "policy_arn",
+                expected_resource_types={"aws_iam_policy"},
+                expected_reference_suffixes={".arn", ".id"},
+            )
+            if policy is not None:
+                facts.set(AwsResourceMetadata.POLICY_ARN, resource_reference_value(policy))
+
+    def _resolve_inline_security_group_sources(
+        self,
+        resource: NormalizedResource,
+        context: AwsDecorationContext,
+    ) -> None:
+        # Inline rules are parsed ingress blocks first, then egress blocks, so a block's
+        # position maps to exactly one rule.
+        ingress_count = sum(1 for rule in resource.network_rules if rule.direction == "ingress")
+        for path, group in symbolic_reference_target_records(
+            resource,
+            context.index,
+            terminal_segments={"security_groups"},
+            expected_resource_types={"aws_security_group"},
+            expected_reference_suffixes={".id"},
+        ):
+            if len(path) != 3 or path[0] not in {"ingress", "egress"} or not isinstance(path[1], int):
+                continue
+            rule_index = path[1] if path[0] == "ingress" else ingress_count + path[1]
+            if rule_index >= len(resource.network_rules):
+                continue
+            rule = resource.network_rules[rule_index]
+            if rule.direction != path[0] or rule.referenced_security_group_ids:
+                continue
+            resource.replace_network_rule(
+                rule_index,
+                replace(rule, referenced_security_group_ids=[resource_reference_value(group)]),
+            )
 
     def _resolve_ecs_service(self, resource: NormalizedResource, context: AwsDecorationContext) -> None:
         facts = aws_facts(resource)

@@ -40,6 +40,13 @@ class DerivePublicExposureStage:
                 mutations.set_in_public_subnet(
                     any(
                         aws_scoped_reference_key(resource.provider_config_key, subnet_id) in context.public_subnet_ids
+                        # A symbolic first-apply subnet reference names the subnet by
+                        # address, and its own id is unknown too, so read the posture
+                        # already computed for the resolved subnet.
+                        or (
+                            (subnet := context.index.subnets.get(subnet_id, source=resource)) is not None
+                            and subnet.is_public_subnet
+                        )
                         for subnet_id in resource.subnet_ids
                     )
                     if resource.subnet_ids

@@ -498,6 +498,12 @@ class NormalizedResource:
         self._ensure_decoration_state_mutable()
         self.network_rules = (*self.network_rules, *rules)
 
+    def replace_network_rule(self, index: int, rule: SecurityGroupRule) -> None:
+        self._ensure_decoration_state_mutable()
+        rules = list(self.network_rules)
+        rules[index] = rule
+        self.network_rules = tuple(rules)
+
     def extend_policy_statements(self, statements: Sequence[IAMPolicyStatement]) -> None:
         self._ensure_decoration_state_mutable()
         self.policy_statements = (*self.policy_statements, *statements)
