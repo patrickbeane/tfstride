@@ -24,7 +24,7 @@ This run identified **2 trust boundaries** and **0 findings** across **2 normali
 - Enabled provider rules (AWS): `104`
 - Disabled rules: `0`
 - Severity overrides: `0`
-- Configuration-reference resolution: `0 symbolic`, `0 ambiguous`, `0 unresolved`, `0 unsupported`
+- Configuration-reference resolution: `0 symbolic`, `0 ambiguous`, `0 unresolved`, `0 unsupported`, `0 resolved but unused`
 - Recorded unresolved modeled references: `0`
 
 Sensitive resource labels are assumptions based on resource class. tfSTRIDE does not assess stored data contents from the plan.

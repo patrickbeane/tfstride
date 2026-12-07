@@ -308,12 +308,19 @@ def matching_configuration_resolutions(
     """Return accepted configuration-reference resolutions in source order."""
 
     allowed_paths = frozenset(accepted_paths)
-    return tuple(
+    resolutions = tuple(
         resolution
         for resolution in source.reference_resolutions
         if resolution.path in allowed_paths
         and resolution.provenance == TerraformReferenceProvenance.CONFIGURATION_REFERENCE
     )
+    # Sources that track reference consumption (NormalizedResource) record the paths
+    # consulted here, so coverage can tell used relationships from ignored ones.
+    mark_consumed = getattr(source, "mark_reference_consumed", None)
+    if callable(mark_consumed):
+        for resolution in resolutions:
+            mark_consumed(resolution.path)
+    return resolutions
 
 
 def configured_reference_is_symbolic(

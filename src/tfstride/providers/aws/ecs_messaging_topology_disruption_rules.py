@@ -317,6 +317,7 @@ def _task_role_relationship_is_current(
         ):
             continue
         observed = True
+        task_definition.mark_reference_consumed(resolution.path)
         if (
             resolution.state != TerraformReferenceResolutionState.SYMBOLIC
             or len(resolution.targets) != 1

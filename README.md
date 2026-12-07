@@ -178,7 +178,7 @@ Top-level JSON sections include:
 * `observations`
 * `limitations`
 
-`analysis_coverage.references` reports configuration-reference outcomes independently: symbolically resolved, ambiguous, unresolved, and unsupported relationships. The legacy `unresolved_reference_count` field remains separate and counts unresolved modeled-reference metadata rather than graph-resolution outcomes.
+`analysis_coverage.references` reports configuration-reference outcomes independently: symbolically resolved, ambiguous, unresolved, and unsupported relationships, plus `unconsumed_symbolic_relationships`. A symbolic relationship counts as resolved only when analysis actually consulted it; one that resolved but no rule or decoration used is counted as unconsumed, because the modeled link had no effect on findings. The legacy `unresolved_reference_count` field remains separate and counts unresolved modeled-reference metadata rather than graph-resolution outcomes.
 
 ## Suppressions, Baselines, and Config
 
@@ -249,7 +249,7 @@ Plans that cannot be trusted as a complete picture are rejected as input errors 
 | --- | --- |
 | `no-resources` | no resources were analyzed |
 | `unsupported-resources` | the plan contains resource types tfSTRIDE does not support |
-| `unresolved-relationships` | modeled references or symbolic relationships were unresolved, ambiguous, or unsupported |
+| `unresolved-relationships` | modeled references or symbolic relationships were unresolved, ambiguous, or unsupported, or resolved but unused |
 | `other-provider-resources` | an explicit `--provider` run skipped resources owned by other providers |
 
 Use `--allow-unsupported-type TYPE` (repeatable) or `coverage.allow_unsupported_types` to tolerate specific unsupported types, such as resources that carry no security-relevant relationships. Allowlisting unsupported types does not satisfy `no-resources`: if nothing was analyzed, that check still fails even when every unsupported type is allowed. `unresolved-relationships` can be noisy on first-apply plans, where many values are unknown until apply, so enable it deliberately. Resources owned by other providers never count toward `unsupported-resources`, so the per-provider runs above can each gate on unsupported types without failing on one another's resources.

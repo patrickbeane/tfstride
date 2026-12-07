@@ -24,7 +24,7 @@ This run identified **19 trust boundaries** and **25 findings** across **25 norm
 - Enabled provider rules (AWS): `104`
 - Disabled rules: `0`
 - Severity overrides: `0`
-- Configuration-reference resolution: `0 symbolic`, `0 ambiguous`, `0 unresolved`, `0 unsupported`
+- Configuration-reference resolution: `0 symbolic`, `0 ambiguous`, `0 unresolved`, `0 unsupported`, `0 resolved but unused`
 - Recorded unresolved modeled references: `0`
 - Findings by rule:
   - `aws-public-compute-broad-ingress`: `2`

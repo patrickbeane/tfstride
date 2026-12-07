@@ -24,7 +24,7 @@ This run identified **3 trust boundaries** and **24 findings** across **15 norma
 - Enabled provider rules (Azure): `116`
 - Disabled rules: `0`
 - Severity overrides: `0`
-- Configuration-reference resolution: `0 symbolic`, `0 ambiguous`, `0 unresolved`, `0 unsupported`
+- Configuration-reference resolution: `0 symbolic`, `0 ambiguous`, `0 unresolved`, `0 unsupported`, `0 resolved but unused`
 - Recorded unresolved modeled references: `0`
 - Findings by rule:
   - `azure-public-compute-broad-ingress`: `1`

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 
+from tests.helpers.paths import FIXTURES_DIR
 from tfstride.analysis.coverage import build_analysis_coverage
 from tfstride.analysis.rule_registry import RulePolicy
+from tfstride.app import TfStride
 from tfstride.models import (
     NormalizedResource,
     ResourceCategory,
@@ -104,8 +107,15 @@ class AnalysisCoverageTests(unittest.TestCase):
                     state=TerraformReferenceResolutionState.UNSUPPORTED,
                     provenance=TerraformReferenceProvenance.CONFIGURATION_REFERENCE,
                 ),
+                TerraformReferenceResolution(
+                    path=("listener",),
+                    state=TerraformReferenceResolutionState.SYMBOLIC,
+                    provenance=TerraformReferenceProvenance.CONFIGURATION_REFERENCE,
+                ),
             ),
         )
+        # A consumer consulted the target group reference; nothing consulted the listener.
+        resource.mark_reference_consumed(("target_group",))
 
         coverage = build_analysis_coverage(ResourceInventory(provider="aws", resources=[resource]))
 
@@ -114,6 +124,7 @@ class AnalysisCoverageTests(unittest.TestCase):
         self.assertEqual(coverage.references.ambiguous_symbolic_relationships, 1)
         self.assertEqual(coverage.references.unresolved_symbolic_relationships, 1)
         self.assertEqual(coverage.references.unsupported_symbolic_relationships, 1)
+        self.assertEqual(coverage.references.unconsumed_symbolic_relationships, 1)
         self.assertEqual(coverage.references.unresolved_reference_count, 0)
         self.assertEqual(coverage.references.unresolved_references, [])
 
@@ -136,6 +147,44 @@ class AnalysisCoverageTests(unittest.TestCase):
             coverage.references.unresolved_references[0].references,
             {"unresolved_role_references": ["missing-role"]},
         )
+
+
+class ReferenceConsumptionTests(unittest.TestCase):
+    def test_consumption_is_shared_with_detached_copies(self) -> None:
+        resource = NormalizedResource(
+            address="aws_iam_role.app",
+            provider="aws",
+            resource_type="aws_iam_role",
+            name="app",
+            category=ResourceCategory.IAM,
+        )
+        copy = replace(resource)
+
+        copy.mark_reference_consumed(("inline_policy", 0, "policy"))
+
+        self.assertTrue(resource.reference_consumed(("inline_policy", 0, "policy")))
+        self.assertFalse(resource.reference_consumed(("assume_role_policy",)))
+
+    def test_first_apply_fixture_symbolic_relationships_are_consumed(self) -> None:
+        # Regression guard: every symbolic relationship the first-apply fixtures model
+        # must be used by some consumer, except the known unused one below.
+        known_unused = {("azurerm_role_definition.storage_reader", ("assignable_scopes",))}
+        for provider in ("aws", "azure", "gcp"):
+            fixture = FIXTURES_DIR / provider / f"sample_{provider}_first_apply_symbolic_plan.json"
+            with self.subTest(provider=provider):
+                result = TfStride().analyze_plan(fixture)
+                unused = {
+                    (resource.address, resolution.path)
+                    for resource in result.inventory.resources
+                    for resolution in resource.reference_resolutions
+                    if resolution.state is TerraformReferenceResolutionState.SYMBOLIC
+                    and not resource.reference_consumed(resolution.path)
+                }
+                self.assertEqual(unused - known_unused, set())
+                self.assertEqual(
+                    result.analysis_coverage.references.unconsumed_symbolic_relationships,
+                    len(unused),
+                )
 
 
 if __name__ == "__main__":

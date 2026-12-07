@@ -24,7 +24,7 @@ This run identified **0 trust boundaries** and **8 findings** across **4 normali
 - Enabled provider rules (Azure): `116`
 - Disabled rules: `0`
 - Severity overrides: `0`
-- Configuration-reference resolution: `0 symbolic`, `0 ambiguous`, `0 unresolved`, `0 unsupported`
+- Configuration-reference resolution: `0 symbolic`, `0 ambiguous`, `0 unresolved`, `0 unsupported`, `0 resolved but unused`
 - Recorded unresolved modeled references: `0`
 - Findings by rule:
   - `azure-managed-identity-broad-rbac`: `1`

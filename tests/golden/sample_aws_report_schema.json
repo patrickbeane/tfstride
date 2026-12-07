@@ -73,6 +73,7 @@
     "ambiguous_symbolic_relationships",
     "unresolved_symbolic_relationships",
     "unsupported_symbolic_relationships",
+    "unconsumed_symbolic_relationships",
     "unresolved_references"
   ],
   "analysis_coverage.references.unresolved_references[]": [

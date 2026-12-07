@@ -50,6 +50,7 @@ def assess_symbolic_reference(
         if not mentioned:
             continue
         observed = True
+        resource.mark_reference_consumed(resolution.path)
         if resolution.state != TerraformReferenceResolutionState.SYMBOLIC:
             if resolution.state in {
                 TerraformReferenceResolutionState.AMBIGUOUS,
@@ -160,6 +161,7 @@ def symbolic_reference_target_records(
         if len(resolution.targets) != 1:
             continue
 
+        resource.mark_reference_consumed(resolution.path)
         target = resolution.targets[0]
         if not any(target.reference.endswith(suffix) for suffix in reference_suffixes):
             continue

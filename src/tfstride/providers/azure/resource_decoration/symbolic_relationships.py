@@ -425,6 +425,7 @@ def _symbolic_target(
             continue
         if resolution.path not in allowed_paths or len(resolution.targets) != 1:
             continue
+        resource.mark_reference_consumed(resolution.path)
         target = resolution.targets[0]
         reference = target.reference.casefold()
         if not any(reference.endswith(suffix) for suffix in suffixes):

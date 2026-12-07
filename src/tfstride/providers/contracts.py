@@ -65,6 +65,7 @@ PROVIDER_NEUTRAL_NORMALIZED_RESOURCE_FIELDS = frozenset(
         "data_sensitivity",
         "provider_config_key",
         "reference_resolutions",
+        "reference_consumption",
     }
 )
 

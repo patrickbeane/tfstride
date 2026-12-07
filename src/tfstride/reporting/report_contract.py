@@ -68,6 +68,7 @@ class ReferenceCoveragePayload(TypedDict):
     ambiguous_symbolic_relationships: int
     unresolved_symbolic_relationships: int
     unsupported_symbolic_relationships: int
+    unconsumed_symbolic_relationships: int
 
 
 class AnalysisCoveragePayload(TypedDict):

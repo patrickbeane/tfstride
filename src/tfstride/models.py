@@ -190,6 +190,17 @@ class TerraformResource:
 
 
 @dataclass(slots=True)
+class ReferenceConsumption:
+    """Configuration-reference paths analysis code consulted to decide a relationship.
+
+    Shared between a resource and the detached copies decorations make with
+    `dataclasses.replace()`, so a consumer working on a copy still counts.
+    """
+
+    paths: set[TerraformExpressionPath] = field(default_factory=set)
+
+
+@dataclass(slots=True)
 class TerraformPlan:
     source_path: str
     terraform_version: str | None
@@ -342,6 +353,7 @@ class NormalizedResource:
     data_sensitivity: str = "standard"
     provider_config_key: str | None = None
     reference_resolutions: tuple[TerraformReferenceResolution, ...] = field(default_factory=tuple)
+    reference_consumption: ReferenceConsumption = field(default_factory=ReferenceConsumption, repr=False, compare=False)
     _metadata: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
     _decoration_state_frozen: bool = field(default=False, init=False, repr=False)
     _indexed_identity_sealed: bool = field(default=False, init=False, repr=False, compare=False)
@@ -371,6 +383,7 @@ class NormalizedResource:
         provider_config_key: str | None = None,
         reference_resolutions: Sequence[TerraformReferenceResolution] = (),
         metadata: Mapping[_MetadataKey, Any] | None = None,
+        reference_consumption: ReferenceConsumption | None = None,
     ) -> None:
         self.address = address
         self.provider = provider
@@ -390,6 +403,9 @@ class NormalizedResource:
         self.data_sensitivity = data_sensitivity
         self.provider_config_key = provider_config_key
         self.reference_resolutions = tuple(reference_resolutions)
+        self.reference_consumption = (
+            reference_consumption if reference_consumption is not None else ReferenceConsumption()
+        )
         self._metadata = _normalized_metadata(metadata)
         self._decoration_state_frozen = False
         self._indexed_identity_sealed = False
@@ -407,6 +423,13 @@ class NormalizedResource:
     def display_name(self) -> str:
         return f"{self.resource_type}.{self.name}"
 
+    def mark_reference_consumed(self, path: TerraformExpressionPath) -> None:
+        """Record that analysis consulted the configuration reference at `path`."""
+        self.reference_consumption.paths.add(tuple(path))
+
+    def reference_consumed(self, path: TerraformExpressionPath) -> bool:
+        return tuple(path) in self.reference_consumption.paths
+
     def reference_resolution(
         self,
         *path: TerraformExpressionPathSegment,
@@ -414,6 +437,7 @@ class NormalizedResource:
         normalized_path = tuple(path)
         for resolution in self.reference_resolutions:
             if resolution.path == normalized_path:
+                self.mark_reference_consumed(normalized_path)
                 return resolution
         return TerraformReferenceResolution(
             path=normalized_path,
@@ -787,10 +811,14 @@ class UnresolvedReference:
 class ReferenceCoverage:
     unresolved_reference_count: int = 0
     unresolved_references: list[UnresolvedReference] = field(default_factory=list)
+    # Symbolically resolved relationships that analysis consulted.
     symbolically_resolved_relationships: int = 0
     ambiguous_symbolic_relationships: int = 0
     unresolved_symbolic_relationships: int = 0
     unsupported_symbolic_relationships: int = 0
+    # Symbolically resolved relationships no analysis code consulted, so the modeled
+    # link had no effect on findings.
+    unconsumed_symbolic_relationships: int = 0
 
 
 @dataclass(slots=True)

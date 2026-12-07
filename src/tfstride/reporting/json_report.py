@@ -126,6 +126,7 @@ def _serialize_analysis_coverage(result: AnalysisResult) -> AnalysisCoveragePayl
             "ambiguous_symbolic_relationships": coverage.references.ambiguous_symbolic_relationships,
             "unresolved_symbolic_relationships": coverage.references.unresolved_symbolic_relationships,
             "unsupported_symbolic_relationships": coverage.references.unsupported_symbolic_relationships,
+            "unconsumed_symbolic_relationships": coverage.references.unconsumed_symbolic_relationships,
             "unresolved_references": [
                 {
                     "resource": reference.resource,

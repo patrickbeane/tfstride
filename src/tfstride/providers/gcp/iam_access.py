@@ -361,6 +361,7 @@ def in_plan_service_account_members(resource: NormalizedResource, attribute: str
     for resolution in resource.reference_resolutions:
         if resolution.path != (attribute,) or resolution.state is not TerraformReferenceResolutionState.SYMBOLIC:
             continue
+        resource.mark_reference_consumed(resolution.path)
         targets = resolution.targets
         if targets and all(
             target.address.rsplit(".", 2)[-2] == "google_service_account"

@@ -367,6 +367,7 @@ def _configuration_reference_state(
         )
         if not mentioned:
             continue
+        source.mark_reference_consumed(resolution.path)
         observed = True
         if resolution.state != TerraformReferenceResolutionState.SYMBOLIC or len(resolution.targets) != 1:
             return "uncertain"

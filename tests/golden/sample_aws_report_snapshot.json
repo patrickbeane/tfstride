@@ -261,6 +261,7 @@
       "ambiguous_symbolic_relationships": 0,
       "unresolved_symbolic_relationships": 0,
       "unsupported_symbolic_relationships": 0,
+      "unconsumed_symbolic_relationships": 0,
       "unresolved_references": []
     }
   },

@@ -224,6 +224,7 @@ def _symbolic_targets(
             continue
         if resolution.path not in allowed_paths or not resolution.targets:
             continue
+        resource.mark_reference_consumed(resolution.path)
         # Terraform show-json exposes referenced targets, not enough expression
         # shape to distinguish an exact collection from conditional candidates.
         if len(resolution.targets) != 1:

@@ -418,6 +418,8 @@ def _reference_resolution_evidence(
             for resolution in source.reference_resolutions
             if target_address in {target.address for target in resolution.targets}
         ]
+        for resolution in matching:
+            source.mark_reference_consumed(resolution.path)
         records.extend(
             RelationshipReferenceResolution(
                 source_address=source_address,

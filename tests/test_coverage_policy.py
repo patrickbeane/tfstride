@@ -14,6 +14,7 @@ def _coverage(
     ambiguous: int = 0,
     unresolved: int = 0,
     unsupported: int = 0,
+    unconsumed: int = 0,
     other_providers: dict[str, int] | None = None,
 ) -> AnalysisCoverage:
     unsupported_types = unsupported_types or {}
@@ -31,6 +32,7 @@ def _coverage(
             ambiguous_symbolic_relationships=ambiguous,
             unresolved_symbolic_relationships=unresolved,
             unsupported_symbolic_relationships=unsupported,
+            unconsumed_symbolic_relationships=unconsumed,
         ),
     )
 
@@ -97,6 +99,7 @@ class CoveragePolicyTests(unittest.TestCase):
             "ambiguous relationship": _coverage(ambiguous=2),
             "unresolved relationship": _coverage(unresolved=2),
             "unsupported relationship": _coverage(unsupported=2),
+            "resolved but unused relationship": _coverage(unconsumed=2),
         }
         for name, coverage in gaps.items():
             with self.subTest(name=name):

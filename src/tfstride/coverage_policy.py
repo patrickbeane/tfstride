@@ -63,6 +63,7 @@ def _check_unresolved_relationships(coverage: AnalysisCoverage, policy: Coverage
         + references.ambiguous_symbolic_relationships
         + references.unresolved_symbolic_relationships
         + references.unsupported_symbolic_relationships
+        + references.unconsumed_symbolic_relationships
     )
     if not unresolved:
         return None
@@ -70,8 +71,9 @@ def _check_unresolved_relationships(coverage: AnalysisCoverage, policy: Coverage
         f"{unresolved} modeled relationship(s) could not be resolved "
         f"({references.unresolved_reference_count} unresolved reference(s), "
         f"{references.ambiguous_symbolic_relationships} ambiguous, "
-        f"{references.unresolved_symbolic_relationships} unresolved and "
-        f"{references.unsupported_symbolic_relationships} unsupported symbolic relationship(s))"
+        f"{references.unresolved_symbolic_relationships} unresolved, "
+        f"{references.unsupported_symbolic_relationships} unsupported, and "
+        f"{references.unconsumed_symbolic_relationships} resolved but unused symbolic relationship(s))"
     )
 
 

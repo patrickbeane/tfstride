@@ -75,11 +75,17 @@ def _build_reference_coverage(resources: Sequence[NormalizedResource]) -> Refere
     ambiguous_symbolic_relationships = 0
     unresolved_symbolic_relationships = 0
     unsupported_symbolic_relationships = 0
+    unconsumed_symbolic_relationships = 0
 
     for resource in sorted(resources, key=lambda item: item.address):
         for resolution in resource.reference_resolutions:
             if resolution.state is TerraformReferenceResolutionState.SYMBOLIC:
-                symbolically_resolved_relationships += 1
+                # Resolving a reference is only half the job; it counts as resolved
+                # when a consumer actually used it.
+                if resource.reference_consumed(resolution.path):
+                    symbolically_resolved_relationships += 1
+                else:
+                    unconsumed_symbolic_relationships += 1
             elif resolution.state is TerraformReferenceResolutionState.AMBIGUOUS:
                 ambiguous_symbolic_relationships += 1
             elif resolution.state is TerraformReferenceResolutionState.UNRESOLVED:
@@ -106,6 +112,7 @@ def _build_reference_coverage(resources: Sequence[NormalizedResource]) -> Refere
         ambiguous_symbolic_relationships=ambiguous_symbolic_relationships,
         unresolved_symbolic_relationships=unresolved_symbolic_relationships,
         unsupported_symbolic_relationships=unsupported_symbolic_relationships,
+        unconsumed_symbolic_relationships=unconsumed_symbolic_relationships,
     )
 
 

@@ -420,6 +420,7 @@ def _symbolic_target(
             continue
         if len(resolution.targets) != 1:
             continue
+        resource.mark_reference_consumed(resolution.path)
         target = resolution.targets[0]
         if not any(target.reference.endswith(suffix) for suffix in suffixes):
             continue

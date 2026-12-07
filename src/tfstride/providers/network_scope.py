@@ -49,6 +49,8 @@ def resolve_subnet_network_scope(
         for item in subnet.reference_resolutions
         if item.path == (attribute,) and item.provenance == TerraformReferenceProvenance.CONFIGURATION_REFERENCE
     ]
+    for item in symbolic:
+        subnet.mark_reference_consumed(item.path)
     if not symbolic:
         return resolve(subnet.vpc_id)
     targets = {target for item in symbolic for target in item.targets}

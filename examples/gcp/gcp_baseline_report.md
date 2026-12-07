@@ -24,7 +24,7 @@ This run identified **1 trust boundary** and **5 findings** across **9 normalize
 - Enabled provider rules (GCP): `97`
 - Disabled rules: `0`
 - Severity overrides: `0`
-- Configuration-reference resolution: `0 symbolic`, `0 ambiguous`, `0 unresolved`, `0 unsupported`
+- Configuration-reference resolution: `0 symbolic`, `0 ambiguous`, `0 unresolved`, `0 unsupported`, `0 resolved but unused`
 - Recorded unresolved modeled references: `0`
 - Findings by rule:
   - `gcp-cloud-sql-point-in-time-recovery-disabled`: `1`

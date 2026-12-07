@@ -26,6 +26,7 @@ def task_role_evidence_reference(
             or len(resolution.targets) != 1
         ):
             continue
+        task_definition.mark_reference_consumed(resolution.path)
         target = resolution.targets[0]
         if target.address == task_role.address and target.reference.endswith(".arn"):
             return target.reference
