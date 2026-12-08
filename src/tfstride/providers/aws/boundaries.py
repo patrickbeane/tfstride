@@ -78,6 +78,7 @@ class AwsBoundaryContributor:
         )
         for workload in inventory.by_type(*WORKLOAD_RESOURCE_TYPES):
             attached_role = resolve_workload_role(workload, indexes.role_index)
+            reached: set[str] = set()
             for data_store in _candidate_data_stores_for_workload(
                 workload,
                 attached_role,
@@ -91,6 +92,7 @@ class AwsBoundaryContributor:
                     security_group_relationships,
                 )
                 if reachability_rationale:
+                    reached.add(data_store.address)
                     context.add_boundary(
                         BoundaryType.WORKLOAD_TO_DATA_STORE,
                         workload.address,
@@ -98,6 +100,7 @@ class AwsBoundaryContributor:
                         f"{workload.display_name} can interact with {data_store.display_name}.",
                         reachability_rationale,
                     )
+            _contribute_unknown_role_policy_boundaries(context, workload, attached_role, data_store_candidates, reached)
             contribute_control_to_workload_boundary(context, workload, attached_role)
 
         account_identities = security_group_relationships.resource_index.account_identities
@@ -184,6 +187,39 @@ def _contribute_ecs_ingress_support(context: BoundaryContributionContext, indexe
             contribute_internet_to_service_boundary(
                 context, load_balancer, assessment=assessment, assessment_scope="path_crossing"
             )
+
+
+def _contribute_unknown_role_policy_boundaries(
+    context: BoundaryContributionContext,
+    workload: NormalizedResource,
+    attached_role: NormalizedResource | None,
+    index: _AwsDataStoreCandidateIndex,
+    reached: set[str],
+) -> None:
+    """Object storage and secrets a workload may reach because its role policy is unknown.
+
+    Role-based access is the only link to these data stores, so with the policy only
+    known after apply, the worst case is that it reaches every one of them.
+    """
+    if attached_role is None:
+        return
+    unknown_inputs = aws_facts(attached_role).iam_policy_unknown_inputs
+    if not unknown_inputs:
+        return
+    for data_store in (*index.object_storage, *index.secret_stores):
+        if data_store.address in reached:
+            continue
+        context.add_boundary(
+            BoundaryType.WORKLOAD_TO_DATA_STORE,
+            workload.address,
+            data_store.address,
+            f"{workload.display_name} may interact with {data_store.display_name}.",
+            (
+                f"{workload.display_name} runs as {attached_role.display_name}, whose permission policy is only "
+                f"known after apply, so it may allow access to {data_store.display_name}."
+            ),
+            unknown_inputs=unknown_inputs,
+        )
 
 
 def _build_data_store_candidate_index(

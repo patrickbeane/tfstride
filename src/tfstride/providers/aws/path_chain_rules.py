@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 
 from tfstride.analysis.finding_factory import FindingFactory
@@ -18,6 +19,7 @@ from tfstride.analysis.resource_concepts import (
 )
 from tfstride.analysis.rule_definitions import RuleEvaluationContext
 from tfstride.analysis.rule_helpers import SubnetReferenceResolver, join_clauses, subnet_posture
+from tfstride.analysis.undecided import fail_closed_or_undecided, unknown_input_evidence
 from tfstride.models import (
     BoundaryType,
     Finding,
@@ -75,6 +77,8 @@ class AwsPathChainRuleDetectors:
         security_group_relationships = aws_analysis_indexes(indexes, inventory).security_group_relationships
         trusted_workload_hops = _trusted_workload_hops(inventory, security_group_relationships)
         private_data_paths = _private_workload_data_paths(boundary_index, inventory)
+        # Paths whose last link exists only because the workload's role policy is unknown.
+        unknown_data_paths = _private_workload_data_paths(context.unknown_authorization_boundaries, inventory)
         seen: set[tuple[str, ...]] = set()
 
         internet_boundaries = sorted(
@@ -97,7 +101,11 @@ class AwsPathChainRuleDetectors:
                 max_hops=2,
             ):
                 terminal_workload = path_workloads[-1]
-                for data_store, data_boundary in private_data_paths.get(terminal_workload.address, []):
+                data_paths = [
+                    *private_data_paths.get(terminal_workload.address, []),
+                    *unknown_data_paths.get(terminal_workload.address, []),
+                ]
+                for data_store, data_boundary in data_paths:
                     finding_key = (
                         entry.address,
                         *[workload.address for workload in path_workloads],
@@ -106,18 +114,35 @@ class AwsPathChainRuleDetectors:
                     if finding_key in seen:
                         continue
                     seen.add(finding_key)
-                    findings.append(
-                        _build_transitive_private_data_finding(
-                            rule_id=rule_id,
-                            finding_factory=self._finding_factory,
-                            resolve_subnet=security_group_relationships.resource_index.resolve_subnet,
-                            entry=entry,
-                            path_workloads=path_workloads,
-                            security_group_hops=security_group_hops,
-                            data_store=data_store,
-                            data_boundary=data_boundary,
-                        )
+                    finding = _build_transitive_private_data_finding(
+                        rule_id=rule_id,
+                        finding_factory=self._finding_factory,
+                        resolve_subnet=security_group_relationships.resource_index.resolve_subnet,
+                        entry=entry,
+                        path_workloads=path_workloads,
+                        security_group_hops=security_group_hops,
+                        data_store=data_store,
+                        data_boundary=data_boundary,
                     )
+                    if data_boundary.authorization == "unknown":
+                        # Every other link is established; only the last crossing's
+                        # authorization is open, and the path's severity does not
+                        # depend on it, so its computed severity is the worst case.
+                        assert finding.severity_reasoning is not None
+                        unknown = fail_closed_or_undecided(
+                            context,
+                            rule_id=rule_id,
+                            worst_case=finding.severity_reasoning,
+                            affected_resources=finding.affected_resources,
+                            unknown_inputs=data_boundary.unknown_inputs,
+                            build_finding=lambda finding=finding, data_boundary=data_boundary: _with_unknown_inputs(
+                                finding, data_boundary.unknown_inputs
+                            ),
+                        )
+                        if unknown is not None:
+                            findings.append(unknown)
+                        continue
+                    findings.append(finding)
         return findings
 
     def detect_control_plane_sensitive_workload_chain(
@@ -423,6 +448,11 @@ def _resource_scope_matches_workload(resource_pattern: str, workload: Normalized
     if normalized == "*":
         return True
     return workload.arn is not None and fnmatchcase(workload.arn, normalized)
+
+
+def _with_unknown_inputs(finding: Finding, unknown_inputs: Sequence[str]) -> Finding:
+    evidence = unknown_input_evidence(unknown_inputs)
+    return replace(finding, evidence=[*finding.evidence, evidence]) if evidence is not None else finding
 
 
 def _is_hidden_data_store(resource: NormalizedResource) -> bool:
