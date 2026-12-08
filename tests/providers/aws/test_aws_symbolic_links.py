@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 import json
 import tempfile
 import unittest
@@ -8,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from tests.helpers.paths import FIXTURES_DIR
+from tests.helpers.symbolic_plans import with_unknown_reference
 from tfstride.app import TfStride
 from tfstride.models import AnalysisResult
 
@@ -73,48 +73,6 @@ def _analyze(payload: dict[str, Any]) -> AnalysisResult:
         plan_path = Path(tmp_dir) / "plan.json"
         plan_path.write_text(json.dumps(payload), encoding="utf-8")
         return TfStride(provider="aws").analyze_plan(plan_path)
-
-
-def with_unknown_reference(
-    payload: dict[str, Any],
-    address: str,
-    path: tuple[str | int, ...],
-    references: list[str],
-) -> dict[str, Any]:
-    """Make one attribute unknown and reference `references`, as a first-apply plan does."""
-    mutated = copy.deepcopy(payload)
-    resources = {item["address"]: item for item in mutated["planned_values"]["root_module"]["resources"]}
-    head, *rest = path
-    values = resources[address]["values"]
-    if rest:
-        index, attribute = rest
-        assert isinstance(head, str) and isinstance(index, int) and isinstance(attribute, str)
-        values[head][index].pop(attribute)
-        after_unknown: Any = [{} for _ in values[head]]
-        after_unknown[index] = {attribute: True}
-        expression: Any = [{} for _ in values[head]]
-        expression[index] = {attribute: {"references": references}}
-    else:
-        assert isinstance(head, str)
-        values.pop(head)
-        after_unknown = True
-        expression = {"references": references}
-    mutated.setdefault("resource_changes", []).append(
-        {"address": address, "change": {"actions": ["create"], "after_unknown": {head: after_unknown}}}
-    )
-    entries = mutated.setdefault("configuration", {}).setdefault("root_module", {}).setdefault("resources", [])
-    configured = {entry["address"]: entry for entry in entries}
-    for item in resources.values():
-        if item["address"] not in configured:
-            configured[item["address"]] = {
-                "address": item["address"],
-                "mode": "managed",
-                "type": item["type"],
-                "name": item["name"],
-            }
-            entries.append(configured[item["address"]])
-    configured[address].setdefault("expressions", {})[head] = expression
-    return mutated
 
 
 def _finding_keys(result: AnalysisResult) -> set[tuple[str, str, tuple[str, ...]]]:

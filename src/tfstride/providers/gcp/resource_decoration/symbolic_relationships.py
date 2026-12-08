@@ -29,7 +29,11 @@ from tfstride.providers.gcp.resource_types import (
     GCP_STORAGE_BUCKET_IAM_RESOURCE_TYPES,
     GcpResourceType,
 )
-from tfstride.providers.gcp.resource_utils import gcp_reference_key, service_account_member
+from tfstride.providers.gcp.resource_utils import (
+    GCP_NETWORK_REFERENCE_SUFFIXES,
+    gcp_reference_key,
+    service_account_member,
+)
 from tfstride.resource_metadata import OptionalStringMetadataField
 
 _GENERIC_REFERENCE_SUFFIXES = (".id", ".name", ".self_link")
@@ -67,7 +71,7 @@ def _relationship(
 
 _IAM_TARGET_RELATIONSHIPS = (
     _relationship(
-        GCP_SERVICE_ACCOUNT_IAM_RESOURCE_TYPES,
+        {*GCP_SERVICE_ACCOUNT_IAM_RESOURCE_TYPES, GcpResourceType.SERVICE_ACCOUNT_KEY},
         GcpResourceMetadata.SERVICE_ACCOUNT_REFERENCE,
         {GcpResourceType.SERVICE_ACCOUNT},
         {("service_account",), ("service_account_id",)},
@@ -371,7 +375,7 @@ class ResolveGcpSymbolicRelationshipsStage:
         )
         if target is None:
             return
-        facts.set(field, _canonical_reference(target))
+        facts.set(field, _resolvable_reference(target, resource, context))
         if resource.has_metadata_field(GcpResourceMetadata.IAM_SCOPE_REFERENCE_STATE):
             facts.set(GcpResourceMetadata.IAM_SCOPE_REFERENCE_STATE, "configured")
 
@@ -433,6 +437,26 @@ def _symbolic_target(
             continue
         matches[candidate.address] = candidate
     return next(iter(matches.values())) if len(matches) == 1 else None
+
+
+def _resolvable_reference(
+    target: NormalizedResource,
+    source: NormalizedResource,
+    context: GcpDecorationContext,
+) -> str:
+    """The canonical reference for `target`, or its address when that would not resolve back.
+
+    A canonical path such as `projects/<p>/topics/<name>` only helps if the reference
+    index maps it to the same resource; on a first apply the target's own id is often
+    unknown, so fall back to the exact address instead of writing a dead reference.
+    """
+    canonical = _canonical_reference(target)
+    resolved = context.index.resources_by_reference.resolve(
+        gcp_reference_key(canonical, GCP_NETWORK_REFERENCE_SUFFIXES),
+        source=source,
+        resource_types={target.resource_type},
+    ).selected_candidate
+    return canonical if resolved is target else target.address
 
 
 def _canonical_reference(resource: NormalizedResource) -> str:
