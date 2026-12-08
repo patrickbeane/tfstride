@@ -19,6 +19,9 @@ class RuleEvaluationContext:
     rule_registry: RuleRegistry
     analysis_indexes: AnalysisIndexes | None = None
     rule_policy: RulePolicy | None = None
+    # Boundaries that exist only because an authorization input is unknown. Kept apart
+    # from boundary_index so no rule treats them as established unless it opts in.
+    unknown_authorization_boundaries: BoundaryIndex = field(default_factory=dict)
     # Rules that cannot decide because a security input is unknown record it here;
     # see tfstride.analysis.undecided for when to record versus fail closed.
     undecided: UndecidedRuleRecorder = field(default_factory=UndecidedRuleRecorder)

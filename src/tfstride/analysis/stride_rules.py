@@ -108,7 +108,14 @@ class StrideRuleEngine:
         _validate_rule_set_provider(resolved_rule_set, inventory.provider)
         resolved_indexes = analysis_indexes if analysis_indexes is not None else build_analysis_indexes(inventory)
         boundary_index: BoundaryIndex = {
-            (boundary.boundary_type, boundary.source, boundary.target): boundary for boundary in boundaries
+            (boundary.boundary_type, boundary.source, boundary.target): boundary
+            for boundary in boundaries
+            if boundary.authorization == "established"
+        }
+        unknown_authorization_boundaries: BoundaryIndex = {
+            (boundary.boundary_type, boundary.source, boundary.target): boundary
+            for boundary in boundaries
+            if boundary.authorization == "unknown"
         }
         context = RuleEvaluationContext(
             inventory=inventory,
@@ -116,6 +123,7 @@ class StrideRuleEngine:
             rule_registry=resolved_rule_set.registry,
             analysis_indexes=resolved_indexes,
             rule_policy=rule_policy,
+            unknown_authorization_boundaries=unknown_authorization_boundaries,
         )
 
         findings = self._evaluate_contribution(resolved_rule_set.contribution, context)

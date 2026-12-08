@@ -233,6 +233,8 @@ def _serialize_trust_boundary(boundary: TrustBoundary) -> TrustBoundaryPayload:
         "target": boundary.target,
         "description": boundary.description,
         "rationale": boundary.rationale,
+        "authorization": boundary.authorization,
+        "unknown_inputs": list(boundary.unknown_inputs),
     }
 
 

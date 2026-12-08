@@ -88,9 +88,14 @@ def render_markdown(result: AnalysisResult) -> str:
                     f"- Target: `{boundary.target}`",
                     f"- Description: {boundary.description}",
                     f"- Rationale: {boundary.rationale}",
-                    "",
                 ]
             )
+            if boundary.authorization == "unknown":
+                lines.append(
+                    "- Authorization: unknown until apply; the crossing depends on "
+                    + ", ".join(f"`{value}`" for value in boundary.unknown_inputs)
+                )
+            lines.append("")
     else:
         lines.extend(["No trust boundaries were discovered.", ""])
 

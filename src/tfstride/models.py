@@ -6,7 +6,7 @@ from copy import deepcopy
 from dataclasses import InitVar, dataclass, field
 from enum import Enum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, TypedDict, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, TypeVar
 
 from tfstride.analysis.operation_gaps import OperationGapResults
 from tfstride.resource_metadata import (
@@ -734,6 +734,9 @@ class ResourceInventory:
         return self._resources_by_identifier.get(identifier)
 
 
+BoundaryAuthorization = Literal["established", "unknown"]
+
+
 @dataclass(slots=True)
 class TrustBoundary:
     identifier: str
@@ -742,6 +745,11 @@ class TrustBoundary:
     target: str
     description: str
     rationale: str
+    # `unknown` when the crossing is only possible because an authorization input
+    # (a policy, binding, or role) is unknown at plan time. Rules see such boundaries
+    # only through RuleEvaluationContext.unknown_authorization_boundaries.
+    authorization: BoundaryAuthorization = "established"
+    unknown_inputs: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)

@@ -178,6 +178,8 @@ class TrustBoundaryPayload(TypedDict):
     target: str
     description: str
     rationale: str
+    authorization: str
+    unknown_inputs: list[str]
 
 
 class EvidenceItemPayload(TypedDict):

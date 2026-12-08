@@ -134,6 +134,8 @@ class BoundarySupportTests(unittest.TestCase):
                 "target": "aws_lb.web",
                 "description": "Public entry",
                 "rationale": "Public endpoint",
+                "authorization": "established",
+                "unknown_inputs": (),
             },
         )
 
@@ -215,6 +217,66 @@ class BoundarySupportParityTests(unittest.TestCase):
                 self.assertEqual(current["trust_boundaries"], legacy["trust_boundaries"])
                 # Includes finding fingerprints, cited boundaries, and all evidence.
                 self.assertEqual(current["findings"], legacy["findings"])
+
+
+DATA_EDGE = (BoundaryType.WORKLOAD_TO_DATA_STORE, "aws_lambda_function.app", "aws_s3_bucket.data")
+
+
+class BoundaryAuthorizationTests(unittest.TestCase):
+    def test_unknown_inputs_make_an_unknown_authorization_boundary(self) -> None:
+        accumulator = BoundaryAccumulator()
+        accumulator.add_boundary(
+            *DATA_EDGE,
+            "Workload may reach data",
+            "Role policy is unknown",
+            unknown_inputs=["aws_iam_role.app.inline_policy[0].policy", "", "aws_iam_role.app.inline_policy[0].policy"],
+        )
+
+        boundary = accumulator.boundaries()[0]
+        self.assertEqual(boundary.authorization, "unknown")
+        self.assertEqual(boundary.unknown_inputs, ("aws_iam_role.app.inline_policy[0].policy",))
+
+    def test_one_established_support_establishes_the_crossing(self) -> None:
+        accumulator = BoundaryAccumulator()
+        accumulator.add_boundary(*DATA_EDGE, "B unknown", "Role policy is unknown", unknown_inputs=["x.policy"])
+        accumulator.add_boundary(*DATA_EDGE, "Z established", "Role allows s3:GetObject")
+
+        boundary = accumulator.boundaries()[0]
+        self.assertEqual(boundary.authorization, "established")
+        self.assertEqual(boundary.unknown_inputs, ())
+        self.assertEqual(boundary.description, "Z established")
+
+    def test_unknown_supports_merge_their_inputs(self) -> None:
+        accumulator = BoundaryAccumulator()
+        accumulator.add_boundary(*DATA_EDGE, "A", "first", unknown_inputs=["b.policy"])
+        accumulator.add_boundary(*DATA_EDGE, "B", "second", unknown_inputs=["a.policy"])
+
+        self.assertEqual(accumulator.boundaries()[0].unknown_inputs, ("a.policy", "b.policy"))
+
+    def test_rules_see_unknown_boundaries_only_through_their_own_index(self) -> None:
+        from tfstride.analysis.rule_definitions import RuleContribution, RuleDefinition, RuleEvaluationContext
+        from tfstride.analysis.rule_registry import default_rule_metadata
+        from tfstride.analysis.stride_rules import StrideRuleEngine
+        from tfstride.models import ResourceInventory
+
+        seen: list[RuleEvaluationContext] = []
+
+        def detector(context: RuleEvaluationContext, rule_id: str) -> list:
+            seen.append(context)
+            return []
+
+        engine = StrideRuleEngine(
+            rule_contribution=RuleContribution(
+                ((RuleDefinition(default_rule_metadata("aws-private-data-transitive-exposure"), detector),),)
+            )
+        )
+        established = TrustBoundary("e", *EDGE, "d", "r")
+        unknown = TrustBoundary("u", *DATA_EDGE, "d", "r", authorization="unknown", unknown_inputs=("x.policy",))
+
+        engine.evaluate(ResourceInventory(provider="aws", resources=[]), [established, unknown])
+
+        self.assertEqual(list(seen[0].boundary_index.values()), [established])
+        self.assertEqual(list(seen[0].unknown_authorization_boundaries.values()), [unknown])
 
 
 if __name__ == "__main__":

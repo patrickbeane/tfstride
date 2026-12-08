@@ -169,7 +169,9 @@
     "source",
     "target",
     "description",
-    "rationale"
+    "rationale",
+    "authorization",
+    "unknown_inputs"
   ],
   "findings[]": [
     "fingerprint",

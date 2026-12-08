@@ -1038,25 +1038,25 @@
     "trust_boundaries": [
       {
         "boundary_type": "internet-to-service",
-        "sha256": "463859df34be101f8d1f3a6a2f14f84a4e31a1a61c3d9b5adb6fe53a82a6237f",
+        "sha256": "3e3711b3ae91f8c942dc239b72906141e5d3666d49619bad0c0a79c7c5f2dae3",
         "source": "internet",
         "target": "google_cloud_run_v2_service.w0"
       },
       {
         "boundary_type": "internet-to-service",
-        "sha256": "d286efcd7e13793ff4d8a6a47f26640d16ea5ce143c31c610879ebb9f6e3fd25",
+        "sha256": "9f4de7172bcfc84562d6b253a13589dd96d782e9b85730a6a0d66ddac793cc83",
         "source": "internet",
         "target": "google_cloud_run_v2_service.w1"
       },
       {
         "boundary_type": "internet-to-service",
-        "sha256": "f8d6d848327d26a4d9bd3a0e90f7ee4018b5428736b1bd4d27657129765666b9",
+        "sha256": "3dbb35568e3c791b676ce0b57742949659600c1f14fa986928fc75a647317ef6",
         "source": "internet",
         "target": "google_cloud_run_v2_service.w2"
       },
       {
         "boundary_type": "workload-to-data-store",
-        "sha256": "67749c873e19d1d51b6309ca8a6a528e0157229e959fc1c9c860cce868ca8e3b",
+        "sha256": "59e2ff6d96710cb1b0b6fa092bb636dbbe74323e1c1c00996a2e5875fb587ed5",
         "source": "google_cloud_run_v2_service.w0",
         "target": "google_storage_bucket.b0"
       }
@@ -1400,49 +1400,49 @@
     "trust_boundaries": [
       {
         "boundary_type": "internet-to-service",
-        "sha256": "463859df34be101f8d1f3a6a2f14f84a4e31a1a61c3d9b5adb6fe53a82a6237f",
+        "sha256": "3e3711b3ae91f8c942dc239b72906141e5d3666d49619bad0c0a79c7c5f2dae3",
         "source": "internet",
         "target": "google_cloud_run_v2_service.w0"
       },
       {
         "boundary_type": "internet-to-service",
-        "sha256": "d286efcd7e13793ff4d8a6a47f26640d16ea5ce143c31c610879ebb9f6e3fd25",
+        "sha256": "9f4de7172bcfc84562d6b253a13589dd96d782e9b85730a6a0d66ddac793cc83",
         "source": "internet",
         "target": "google_cloud_run_v2_service.w1"
       },
       {
         "boundary_type": "internet-to-service",
-        "sha256": "f8d6d848327d26a4d9bd3a0e90f7ee4018b5428736b1bd4d27657129765666b9",
+        "sha256": "3dbb35568e3c791b676ce0b57742949659600c1f14fa986928fc75a647317ef6",
         "source": "internet",
         "target": "google_cloud_run_v2_service.w2"
       },
       {
         "boundary_type": "workload-to-data-store",
-        "sha256": "c10e84cd34241c3eb311a6b219f9e13568258bc92f6df8eaca0cbc7e12b91161",
+        "sha256": "e1bdc31d8d0adf9a333bcbab846f29c62ccd1d30bdccfbf0b22fdffd428677b7",
         "source": "google_cloud_run_v2_service.w0",
         "target": "google_storage_bucket.b0"
       },
       {
         "boundary_type": "workload-to-data-store",
-        "sha256": "4b3f0fff01fc77ae511fc5f5dd3f00b3541d0896f1282f5fd9fb3671ab1bf99e",
+        "sha256": "9a9bed2c787b37119ceced24ad8aa23dc161ddb4d260e30d551e333936d04cac",
         "source": "google_cloud_run_v2_service.w1",
         "target": "google_storage_bucket.b0"
       },
       {
         "boundary_type": "workload-to-data-store",
-        "sha256": "9e4068c4a9c1cac45c6ad41404620266bfabdde1ba1e989590a3b27dc62672e4",
+        "sha256": "51ad95c71e689213f165855e9d7e486ecc3dbcd047d55dc618d4a4980badc9d6",
         "source": "google_cloud_run_v2_service.w1",
         "target": "google_storage_bucket.b1"
       },
       {
         "boundary_type": "workload-to-data-store",
-        "sha256": "de9407f6214d6aafcd68a8e2f09ff58cf93f2de743ba0673284719568baaf336",
+        "sha256": "21579843e5bc00b9946b8e9ce59b23ae1313ed2ef851e174a2831275be8e5819",
         "source": "google_cloud_run_v2_service.w2",
         "target": "google_storage_bucket.b0"
       },
       {
         "boundary_type": "workload-to-data-store",
-        "sha256": "6a88bb664c9510ee96b037b41f4a3ba8401a45705dce3e25797aa2f5abcc066a",
+        "sha256": "690f084f87c73af05d00e6e9f48ee78f995b4973e344b0c246222a699b76feaa",
         "source": "google_cloud_run_v2_service.w2",
         "target": "google_storage_bucket.b1"
       }
@@ -1962,49 +1962,49 @@
     "trust_boundaries": [
       {
         "boundary_type": "internet-to-service",
-        "sha256": "463859df34be101f8d1f3a6a2f14f84a4e31a1a61c3d9b5adb6fe53a82a6237f",
+        "sha256": "3e3711b3ae91f8c942dc239b72906141e5d3666d49619bad0c0a79c7c5f2dae3",
         "source": "internet",
         "target": "google_cloud_run_v2_service.w0"
       },
       {
         "boundary_type": "internet-to-service",
-        "sha256": "d286efcd7e13793ff4d8a6a47f26640d16ea5ce143c31c610879ebb9f6e3fd25",
+        "sha256": "9f4de7172bcfc84562d6b253a13589dd96d782e9b85730a6a0d66ddac793cc83",
         "source": "internet",
         "target": "google_cloud_run_v2_service.w1"
       },
       {
         "boundary_type": "internet-to-service",
-        "sha256": "f8d6d848327d26a4d9bd3a0e90f7ee4018b5428736b1bd4d27657129765666b9",
+        "sha256": "3dbb35568e3c791b676ce0b57742949659600c1f14fa986928fc75a647317ef6",
         "source": "internet",
         "target": "google_cloud_run_v2_service.w2"
       },
       {
         "boundary_type": "workload-to-data-store",
-        "sha256": "c10e84cd34241c3eb311a6b219f9e13568258bc92f6df8eaca0cbc7e12b91161",
+        "sha256": "e1bdc31d8d0adf9a333bcbab846f29c62ccd1d30bdccfbf0b22fdffd428677b7",
         "source": "google_cloud_run_v2_service.w0",
         "target": "google_storage_bucket.b0"
       },
       {
         "boundary_type": "workload-to-data-store",
-        "sha256": "4b3f0fff01fc77ae511fc5f5dd3f00b3541d0896f1282f5fd9fb3671ab1bf99e",
+        "sha256": "9a9bed2c787b37119ceced24ad8aa23dc161ddb4d260e30d551e333936d04cac",
         "source": "google_cloud_run_v2_service.w1",
         "target": "google_storage_bucket.b0"
       },
       {
         "boundary_type": "workload-to-data-store",
-        "sha256": "9e4068c4a9c1cac45c6ad41404620266bfabdde1ba1e989590a3b27dc62672e4",
+        "sha256": "51ad95c71e689213f165855e9d7e486ecc3dbcd047d55dc618d4a4980badc9d6",
         "source": "google_cloud_run_v2_service.w1",
         "target": "google_storage_bucket.b1"
       },
       {
         "boundary_type": "workload-to-data-store",
-        "sha256": "de9407f6214d6aafcd68a8e2f09ff58cf93f2de743ba0673284719568baaf336",
+        "sha256": "21579843e5bc00b9946b8e9ce59b23ae1313ed2ef851e174a2831275be8e5819",
         "source": "google_cloud_run_v2_service.w2",
         "target": "google_storage_bucket.b0"
       },
       {
         "boundary_type": "workload-to-data-store",
-        "sha256": "6a88bb664c9510ee96b037b41f4a3ba8401a45705dce3e25797aa2f5abcc066a",
+        "sha256": "690f084f87c73af05d00e6e9f48ee78f995b4973e344b0c246222a699b76feaa",
         "source": "google_cloud_run_v2_service.w2",
         "target": "google_storage_bucket.b1"
       }
@@ -2331,19 +2331,19 @@
     "trust_boundaries": [
       {
         "boundary_type": "internet-to-service",
-        "sha256": "463859df34be101f8d1f3a6a2f14f84a4e31a1a61c3d9b5adb6fe53a82a6237f",
+        "sha256": "3e3711b3ae91f8c942dc239b72906141e5d3666d49619bad0c0a79c7c5f2dae3",
         "source": "internet",
         "target": "google_cloud_run_v2_service.w0"
       },
       {
         "boundary_type": "internet-to-service",
-        "sha256": "d286efcd7e13793ff4d8a6a47f26640d16ea5ce143c31c610879ebb9f6e3fd25",
+        "sha256": "9f4de7172bcfc84562d6b253a13589dd96d782e9b85730a6a0d66ddac793cc83",
         "source": "internet",
         "target": "google_cloud_run_v2_service.w1"
       },
       {
         "boundary_type": "internet-to-service",
-        "sha256": "f8d6d848327d26a4d9bd3a0e90f7ee4018b5428736b1bd4d27657129765666b9",
+        "sha256": "3dbb35568e3c791b676ce0b57742949659600c1f14fa986928fc75a647317ef6",
         "source": "internet",
         "target": "google_cloud_run_v2_service.w2"
       }
@@ -2458,19 +2458,19 @@
     "trust_boundaries": [
       {
         "boundary_type": "internet-to-service",
-        "sha256": "463859df34be101f8d1f3a6a2f14f84a4e31a1a61c3d9b5adb6fe53a82a6237f",
+        "sha256": "3e3711b3ae91f8c942dc239b72906141e5d3666d49619bad0c0a79c7c5f2dae3",
         "source": "internet",
         "target": "google_cloud_run_v2_service.w0"
       },
       {
         "boundary_type": "workload-to-data-store",
-        "sha256": "7577450c3a90420ede48f3fb26b1ec706899355ba3adaa808b6f6ba281f9375d",
+        "sha256": "27bca2d8c118b18fe7cd08f6b3bf49551064eaa3d699e395ff89fbfb47d540e6",
         "source": "google_cloud_run_v2_service.w0",
         "target": "google_kms_crypto_key.data"
       },
       {
         "boundary_type": "workload-to-data-store",
-        "sha256": "847e999e78234f698c364fa8b6230d6e76e752a5f721afa3804f36a9393643f1",
+        "sha256": "3ffd7c39e1c9afd5c2e6153f8ebe7a0f0f0f6e485286baff6721b7c8673d4313",
         "source": "google_cloud_run_v2_service.w0",
         "target": "google_storage_bucket.b0"
       }
@@ -3457,49 +3457,49 @@
     "trust_boundaries": [
       {
         "boundary_type": "internet-to-service",
-        "sha256": "463859df34be101f8d1f3a6a2f14f84a4e31a1a61c3d9b5adb6fe53a82a6237f",
+        "sha256": "3e3711b3ae91f8c942dc239b72906141e5d3666d49619bad0c0a79c7c5f2dae3",
         "source": "internet",
         "target": "google_cloud_run_v2_service.w0"
       },
       {
         "boundary_type": "internet-to-service",
-        "sha256": "d286efcd7e13793ff4d8a6a47f26640d16ea5ce143c31c610879ebb9f6e3fd25",
+        "sha256": "9f4de7172bcfc84562d6b253a13589dd96d782e9b85730a6a0d66ddac793cc83",
         "source": "internet",
         "target": "google_cloud_run_v2_service.w1"
       },
       {
         "boundary_type": "internet-to-service",
-        "sha256": "f8d6d848327d26a4d9bd3a0e90f7ee4018b5428736b1bd4d27657129765666b9",
+        "sha256": "3dbb35568e3c791b676ce0b57742949659600c1f14fa986928fc75a647317ef6",
         "source": "internet",
         "target": "google_cloud_run_v2_service.w2"
       },
       {
         "boundary_type": "workload-to-data-store",
-        "sha256": "c10e84cd34241c3eb311a6b219f9e13568258bc92f6df8eaca0cbc7e12b91161",
+        "sha256": "e1bdc31d8d0adf9a333bcbab846f29c62ccd1d30bdccfbf0b22fdffd428677b7",
         "source": "google_cloud_run_v2_service.w0",
         "target": "google_storage_bucket.b0"
       },
       {
         "boundary_type": "workload-to-data-store",
-        "sha256": "4b3f0fff01fc77ae511fc5f5dd3f00b3541d0896f1282f5fd9fb3671ab1bf99e",
+        "sha256": "9a9bed2c787b37119ceced24ad8aa23dc161ddb4d260e30d551e333936d04cac",
         "source": "google_cloud_run_v2_service.w1",
         "target": "google_storage_bucket.b0"
       },
       {
         "boundary_type": "workload-to-data-store",
-        "sha256": "9e4068c4a9c1cac45c6ad41404620266bfabdde1ba1e989590a3b27dc62672e4",
+        "sha256": "51ad95c71e689213f165855e9d7e486ecc3dbcd047d55dc618d4a4980badc9d6",
         "source": "google_cloud_run_v2_service.w1",
         "target": "google_storage_bucket.b1"
       },
       {
         "boundary_type": "workload-to-data-store",
-        "sha256": "de9407f6214d6aafcd68a8e2f09ff58cf93f2de743ba0673284719568baaf336",
+        "sha256": "21579843e5bc00b9946b8e9ce59b23ae1313ed2ef851e174a2831275be8e5819",
         "source": "google_cloud_run_v2_service.w2",
         "target": "google_storage_bucket.b0"
       },
       {
         "boundary_type": "workload-to-data-store",
-        "sha256": "6a88bb664c9510ee96b037b41f4a3ba8401a45705dce3e25797aa2f5abcc066a",
+        "sha256": "690f084f87c73af05d00e6e9f48ee78f995b4973e344b0c246222a699b76feaa",
         "source": "google_cloud_run_v2_service.w2",
         "target": "google_storage_bucket.b1"
       }

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from types import MappingProxyType
 from typing import Literal, Protocol
@@ -25,6 +25,7 @@ class BoundaryEmitter(Protocol):
         *,
         assessment: RelationshipAssessment | None = None,
         assessment_scope: BoundaryAssessmentScope = "relationship",
+        unknown_inputs: Sequence[str] = (),
     ) -> None: ...
 
 
@@ -54,8 +55,11 @@ class BoundarySupport:
     # A path crossing represents only a segment of the full assessment, whose
     # original endpoints, scope, and conditions must remain intact.
     assessment_scope: BoundaryAssessmentScope = "relationship"
+    # Authorization inputs that are unknown at plan time and are the only reason this
+    # crossing is possible. Empty means the crossing is established.
+    unknown_inputs: tuple[str, ...] = ()
 
-    def _canonical_key(self) -> tuple[str, str, str, str]:
+    def _canonical_key(self) -> tuple[str, str, str, str, str]:
         # Preserve tuple ordering inside assessments: canonical ordering of
         # alternatives does not reinterpret provider scopes or conditions.
         assessment = asdict(self.assessment) if self.assessment is not None else None
@@ -64,12 +68,13 @@ class BoundarySupport:
             self.rationale,
             json.dumps(assessment, sort_keys=True, separators=(",", ":")),
             self.assessment_scope,
+            "|".join(self.unknown_inputs),
         )
 
 
 class BoundaryAccumulator:
     def __init__(self) -> None:
-        self._supports: dict[BoundaryKey, dict[tuple[str, str, str, str], BoundarySupport]] = {}
+        self._supports: dict[BoundaryKey, dict[tuple[str, str, str, str, str], BoundarySupport]] = {}
 
     def add_boundary(
         self,
@@ -81,8 +86,15 @@ class BoundaryAccumulator:
         *,
         assessment: RelationshipAssessment | None = None,
         assessment_scope: BoundaryAssessmentScope = "relationship",
+        unknown_inputs: Sequence[str] = (),
     ) -> None:
-        support = BoundarySupport(description, rationale, assessment, assessment_scope)
+        support = BoundarySupport(
+            description,
+            rationale,
+            assessment,
+            assessment_scope,
+            tuple(sorted(dict.fromkeys(value for value in unknown_inputs if value))),
+        )
         key = (boundary_type, source, target)
         self._supports.setdefault(key, {})[support._canonical_key()] = support
 
@@ -105,7 +117,15 @@ class BoundaryAccumulator:
         """
         boundaries: list[TrustBoundary] = []
         for boundary_type, source, target in self._supports:
-            presentation = self.supports(boundary_type, source, target)[0]
+            supports = self.supports(boundary_type, source, target)
+            # Supports are alternatives: one established support establishes the crossing.
+            established = [support for support in supports if not support.unknown_inputs]
+            presentation = (established or list(supports))[0]
+            unknown_inputs = (
+                ()
+                if established
+                else tuple(sorted({value for support in supports for value in support.unknown_inputs}))
+            )
             boundaries.append(
                 TrustBoundary(
                     identifier=f"{boundary_type.value}:{source}->{target}",
@@ -114,6 +134,8 @@ class BoundaryAccumulator:
                     target=target,
                     description=presentation.description,
                     rationale=presentation.rationale,
+                    authorization="established" if established else "unknown",
+                    unknown_inputs=unknown_inputs,
                 )
             )
         return boundaries
