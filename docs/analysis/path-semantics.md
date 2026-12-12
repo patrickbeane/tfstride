@@ -46,6 +46,16 @@ Coverage so far:
 | `gcp-inherited-iam-blast-radius`, `gcp-inherited-iam-sensitive-resource-access` | ancestor grant `role` / `member`, custom-role `permissions` | Decided at worst case when known parts decide it; otherwise fail closed when high, else observe |
 | `gcp-public-workload-sensitive-data-access` | invoker binding of a workload with public ingress | Fail closed |
 
+| `aws-private-data-transitive-exposure` | the terminal workload's role policy (via an unknown-authorization boundary) | Observe (the path is at most medium) |
+| `gcp-public-workload-sensitive-data-access` | data-store or project IAM bindings (via an unknown-authorization boundary) | Fail closed |
+| `gcp-service-account-key-effective-access` | bindings that grant the keyed service account access | Fail closed when high, otherwise observe |
+
+### Unknown-authorization boundaries
+
+A workload-to-data trust boundary is built even when the authorization that allows the crossing (an AWS role policy, a GCP IAM binding or custom-role permission set) is only known after apply. Such a boundary has `authorization: unknown` and lists its `unknown_inputs`; it appears in the JSON and Markdown reports like any other boundary. An unknown AWS role policy is assumed to reach every bucket and secret in the plan; an unknown GCP grant counts when its role could allow access and its members could include the workload.
+
+Rules see these boundaries only through `RuleEvaluationContext.unknown_authorization_boundaries`, so a rule that has not opted in can never treat an unknown crossing as proven. Path rules that opt in apply the policy above: known paths decide first, and a path whose only open link is an unknown-authorization boundary fails closed when its worst case is high and is observed otherwise.
+
 An unknown GCP member whose configuration expression resolves symbolically to in-plan `google_service_account` resources (`serviceAccount:${google_service_account.x.email}`) is treated as that service account, not as an arbitrary principal: it can never be public, domain-wide, or in a foreign project.
 
 ## Audit-telemetry disruption
