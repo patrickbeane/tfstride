@@ -47,7 +47,8 @@ class GcpPathChainRuleDetectors:
                 unknown_exposure[workload.address] = unknown_public_invoker_inputs(workload)
             return bool(unknown_exposure[workload.address][1])
 
-        for boundary in context.boundary_index.values():
+        boundaries = [*context.boundary_index.values(), *context.unknown_authorization_boundaries.values()]
+        for boundary in boundaries:
             if boundary.boundary_type != BoundaryType.WORKLOAD_TO_DATA_STORE:
                 continue
             workload = inventory.get_by_address(boundary.source)
@@ -64,6 +65,8 @@ class GcpPathChainRuleDetectors:
                 workload.resource_type in GCP_CLOUD_RUN_RESOURCE_TYPES
                 and data_store.resource_type == GcpResourceType.SECRET_MANAGER_SECRET
                 and exact_cloud_run_path is None
+                # An exact path is the proof an unknown binding cannot provide yet.
+                and boundary.authorization == "established"
             ):
                 continue
             if workload.resource_type in GCP_CLOUD_RUN_RESOURCE_TYPES and workload.address not in gcs_paths:
@@ -98,9 +101,18 @@ class GcpPathChainRuleDetectors:
             workload = inventory.get_by_address(workload_address)
             if workload is None:
                 continue
-            data_paths = sorted(
-                paths_by_workload[workload_address],
-                key=lambda item: item[0].address,
+            all_paths = paths_by_workload[workload_address]
+            # Known evidence decides first: a workload with any established data path is
+            # reported from those paths alone. Otherwise its paths exist only because an
+            # authorization input is unknown, and the finding is their worst case.
+            established_paths = [
+                item for item in all_paths if item[1] is None or item[1].authorization == "established"
+            ]
+            data_paths = sorted(established_paths or all_paths, key=lambda item: item[0].address)
+            authorization_inputs = (
+                []
+                if established_paths
+                else sorted({value for _, boundary, _ in data_paths if boundary for value in boundary.unknown_inputs})
             )
             data_store_addresses = [data_store.address for data_store, _, _ in data_paths]
             policy_sources = [
@@ -127,6 +139,8 @@ class GcpPathChainRuleDetectors:
             exposure_sources, exposure_inputs = (
                 ([], []) if workload.public_exposure else unknown_exposure.get(workload.address, ([], []))
             )
+            invoker_unknown = bool(exposure_inputs)
+            exposure_inputs = [*exposure_inputs, *authorization_inputs]
             policy_sources.extend(exposure_sources)
             policy_sources = list(dict.fromkeys(policy_sources))
             cloud_run_secret_paths = [exact_path for _, _, exact_path in data_paths if exact_path is not None]
@@ -152,8 +166,13 @@ class GcpPathChainRuleDetectors:
             exposure_description = (
                 "has public ingress, and whether its invoker binding admits public callers is only known "
                 "after apply. It is scored as internet-exposed until that is known. It"
-                if exposure_inputs
+                if invoker_unknown
                 else "is internet-exposed and"
+            )
+            access_description = (
+                "may be able to access, through IAM bindings only known after apply,"
+                if authorization_inputs
+                else "can access"
             )
             findings.append(
                 self._finding_factory.build(
@@ -163,7 +182,7 @@ class GcpPathChainRuleDetectors:
                     trust_boundary_id=trust_boundary_id,
                     rationale=(
                         f"{workload.display_name} {exposure_description} runs with GCP workload identity "
-                        f"{', '.join(workload_identities) or 'unknown service account'}. That identity can access "
+                        f"{', '.join(workload_identities) or 'unknown service account'}. That identity {access_description} "
                         f"{', '.join(data_store.display_name for data_store, _, _ in data_paths)}. A compromise of the "
                         "public workload can therefore become direct access to sensitive GCP data services."
                     ),

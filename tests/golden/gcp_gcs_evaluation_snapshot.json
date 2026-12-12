@@ -1059,6 +1059,24 @@
         "sha256": "59e2ff6d96710cb1b0b6fa092bb636dbbe74323e1c1c00996a2e5875fb587ed5",
         "source": "google_cloud_run_v2_service.w0",
         "target": "google_storage_bucket.b0"
+      },
+      {
+        "boundary_type": "workload-to-data-store",
+        "sha256": "46e998ff0468e6732820c90b4fd49cf0aac4352f77ff226117d81a9d39bfba5b",
+        "source": "google_cloud_run_v2_service.w0",
+        "target": "google_storage_bucket.b1"
+      },
+      {
+        "boundary_type": "workload-to-data-store",
+        "sha256": "8633d17fbc64f7439eee0b47a4a02e5f7671fc6c55f7b8a2ad675aabb81e7111",
+        "source": "google_cloud_run_v2_service.w1",
+        "target": "google_storage_bucket.b0"
+      },
+      {
+        "boundary_type": "workload-to-data-store",
+        "sha256": "b8ad5d1f7d90175b28e5ee802bfe4b47235dada4d27191b9216d341709e33db2",
+        "source": "google_cloud_run_v2_service.w1",
+        "target": "google_storage_bucket.b1"
       }
     ],
     "workloads": {

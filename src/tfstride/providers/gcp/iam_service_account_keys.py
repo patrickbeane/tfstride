@@ -9,6 +9,7 @@ from tfstride.analysis.finding_helpers import (
     evidence_item,
 )
 from tfstride.analysis.rule_definitions import RuleEvaluationContext
+from tfstride.analysis.undecided import fail_closed_or_undecided, unknown_input_evidence
 from tfstride.models import Finding, NormalizedResource, ResourceInventory
 from tfstride.providers.gcp.custom_roles import (
     GcpCustomRoleIndex,
@@ -23,6 +24,8 @@ from tfstride.providers.gcp.iam_access import (
     GCP_SECRET_ACCESS_ROLES,
     iam_resource_binding_members,
     org_folder_scope_description,
+    scoped_unknown_bindings,
+    undecided_iam_binding_inputs,
 )
 from tfstride.providers.gcp.iam_role_risk import (
     privileged_org_folder_role_risk,
@@ -181,6 +184,9 @@ class GcpServiceAccountKeyDetectors:
             target = service_account_iam_target(key, inventory)
             grants = _keyed_service_account_effective_access_grants(key, target, inventory, custom_roles)
             if not grants:
+                finding = self._unknown_effective_access_finding(context, rule_id, key, target)
+                if finding is not None:
+                    findings.append(finding)
                 continue
 
             identity_control_plane_access = any(
@@ -245,6 +251,106 @@ class GcpServiceAccountKeyDetectors:
                 )
             )
         return findings
+
+    def _unknown_effective_access_finding(
+        self,
+        context: RuleEvaluationContext,
+        rule_id: str,
+        key: NormalizedResource,
+        target: NormalizedResource | None,
+    ) -> Finding | None:
+        """The key path to a service account whose granting bindings are only known after apply.
+
+        The key and its service account are established; only the grants are open, so
+        they are scored at their most permissive: sensitive data access, and
+        control-plane access when an unknown role sits at project or higher scope.
+        """
+        unknown = _UnknownKeyedAccess(key, target, context.inventory)
+        if not unknown.inputs:
+            return None
+        worst_case = guardrail_adjusted_severity_reasoning(
+            gcp_org_policy_guardrail_index(context.analysis_indexes),
+            target or key,
+            constraints=(ORG_POLICY_DISABLE_SERVICE_ACCOUNT_KEY_CREATION,),
+            internet_exposure=False,
+            privilege_breadth=2 if unknown.control_plane else 1,
+            data_sensitivity=2,
+            lateral_movement=2 if unknown.control_plane else 1,
+            blast_radius=2,
+        )
+        affected_resources = dedupe_addresses([target.address if target else "", key.address, *unknown.sources])
+        target_label = target.address if target is not None else gcp_facts(key).service_account_reference
+        return fail_closed_or_undecided(
+            context,
+            rule_id=rule_id,
+            worst_case=worst_case,
+            affected_resources=affected_resources,
+            unknown_inputs=unknown.inputs,
+            build_finding=lambda: self._finding_factory.build(
+                rule_id=rule_id,
+                severity=worst_case.severity,
+                affected_resources=affected_resources,
+                trust_boundary_id=None,
+                rationale=(
+                    f"{key.display_name} creates portable credentials for "
+                    f"`{target_label or 'unknown service account'}`, and IAM bindings that may grant that service "
+                    "account sensitive data or high-impact access are only known after apply. A copied key could "
+                    "exercise those permissions outside the intended workload boundary, so this is reported at its "
+                    "worst case until the bindings are known."
+                ),
+                evidence=collect_evidence(
+                    unknown_input_evidence(unknown.inputs),
+                    evidence_item("possible_grant_sources", unknown.sources),
+                    organization_guardrail_evidence(
+                        gcp_org_policy_guardrail_index(context.analysis_indexes),
+                        target or key,
+                        ORG_POLICY_DISABLE_SERVICE_ACCOUNT_KEY_CREATION,
+                    ),
+                ),
+                severity_reasoning=worst_case,
+            ),
+        )
+
+
+class _UnknownKeyedAccess:
+    """Unknown IAM grants that could give a keyed service account effective access."""
+
+    def __init__(self, key: NormalizedResource, target: NormalizedResource | None, inventory: ResourceInventory):
+        principals = _service_account_key_principals(key, target)
+        self.sources: list[str] = []
+        self.inputs: list[str] = []
+        self.control_plane = False
+        if not principals:
+            return
+        member_matches = lambda member: _member_matches_service_account_principal(member, principals)  # noqa: E731
+        for resource in inventory.resources:
+            access = _KEYED_SERVICE_ACCOUNT_DATA_RESOURCE_ACCESS.get(resource.resource_type)
+            if access is None:
+                continue
+            roles = access[0]
+            sources, inputs = undecided_iam_binding_inputs(
+                resource,
+                role_matches=lambda role, roles=roles: role in roles,
+                member_matches=member_matches,
+            )
+            self._add(sources, inputs)
+        for binding in inventory.by_type(*GCP_PROJECT_IAM_RESOURCE_TYPES, *GCP_ORG_FOLDER_IAM_RESOURCE_TYPES):
+            for unknown in scoped_unknown_bindings(binding):
+                if unknown.members and not any(member_matches(member) for member in unknown.members):
+                    continue
+                if unknown.role is not None and not (
+                    privileged_project_role_risk(unknown.role) or _project_level_data_role_risk(unknown.role)
+                ):
+                    continue
+                # An unknown role at project, folder, or organization scope could be privileged.
+                self.control_plane = self.control_plane or unknown.role is None
+                self._add([binding.address], list(unknown.inputs))
+
+    def _add(self, sources: list[str], inputs: list[str]) -> None:
+        if not inputs:
+            return
+        self.sources.extend(source for source in sources if source not in self.sources)
+        self.inputs.extend(value for value in inputs if value not in self.inputs)
 
 
 def _keyed_service_account_effective_access_grants(

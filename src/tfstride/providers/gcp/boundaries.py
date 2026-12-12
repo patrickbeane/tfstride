@@ -20,17 +20,20 @@ from tfstride.analysis.resource_concepts import (
     is_secret_store_resource,
 )
 from tfstride.analysis.role_helpers import resolve_workload_role
-from tfstride.models import BoundaryType, NormalizedResource
+from tfstride.models import BoundaryType, NormalizedResource, ResourceInventory
 from tfstride.providers.coercion import dedupe
 from tfstride.providers.gcp.constants import GCP_PROJECT_IAM_RESOURCE_TYPES
+from tfstride.providers.gcp.custom_role_index import custom_role_unknown_permissions_input
 from tfstride.providers.gcp.custom_roles import (
     GcpCustomRoleIndex,
     build_gcp_custom_role_index,
     custom_role_allows_data_store_access,
 )
+from tfstride.providers.gcp.iam_access import scoped_unknown_bindings
 from tfstride.providers.gcp.resource_facts import gcp_facts
 from tfstride.providers.gcp.resource_index import build_gcp_network_reference_view
-from tfstride.providers.gcp.resource_utils import binding_members
+from tfstride.providers.gcp.resource_types import GcpResourceType
+from tfstride.providers.gcp.resource_utils import binding_members, service_account_member
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +84,20 @@ class GcpBoundaryContributor:
                         data_store.address,
                         f"{workload.display_name} can interact with {data_store.display_name}.",
                         reachability_rationale,
+                    )
+                    continue
+                unknown_inputs = _gcp_unknown_iam_access_inputs(workload, data_store, data_store_candidates, inventory)
+                if unknown_inputs:
+                    context.add_boundary(
+                        BoundaryType.WORKLOAD_TO_DATA_STORE,
+                        workload.address,
+                        data_store.address,
+                        f"{workload.display_name} may interact with {data_store.display_name}.",
+                        (
+                            f"An IAM binding that may grant {workload.display_name}'s service account access to "
+                            f"{data_store.display_name} is only known after apply."
+                        ),
+                        unknown_inputs=unknown_inputs,
                     )
             contribute_control_to_workload_boundary(context, workload, attached_role)
 
@@ -321,6 +338,81 @@ def _gcp_matching_iam_access_grants(
                 continue
             grants.append(f"{project_iam_resource.address} grants {role} to {member} at project scope")
     return dedupe(grants)
+
+
+def _gcp_unknown_iam_access_inputs(
+    workload: NormalizedResource,
+    data_store: NormalizedResource,
+    candidate_index: _GcpDataStoreCandidateIndex,
+    inventory: ResourceInventory,
+) -> list[str]:
+    """Unknown inputs of IAM grants that could give the workload access to `data_store`.
+
+    A grant counts when its role could allow access (known and allowing, unknown, or a
+    custom role whose permissions are unknown) and its members could include the
+    workload's service account (unknown, or a known identity that matches).
+    """
+    workload_members = set(_gcp_workload_identity_members(workload))
+    if not workload_members or not _gcp_workload_scopes_allow_access(workload, data_store):
+        return []
+    custom_roles = candidate_index.gcp_custom_roles
+
+    def role_inputs(role: str | None, role_unknown: bool) -> list[str] | None:
+        if role_unknown:
+            return []
+        if _gcp_role_allows_data_store_access(data_store, role, custom_roles):
+            return []
+        unknown_permissions = custom_role_unknown_permissions_input(role, custom_roles)
+        return [unknown_permissions] if unknown_permissions else None
+
+    def members_match(members: Sequence[str], members_unknown: bool) -> bool:
+        if members_unknown:
+            return True
+        return any(_member_identities(member, inventory) & workload_members for member in members)
+
+    inputs: list[str] = []
+    for binding in gcp_facts(data_store).unknown_bindings:
+        extra = role_inputs(binding.get("role"), bool(binding.get("role_unknown")))
+        if extra is None or not members_match(binding_members(binding), bool(binding.get("members_unknown"))):
+            continue
+        inputs.extend([*binding.get("unknown_inputs", []), *extra])
+
+    data_store_project = gcp_facts(data_store).project
+    for project_iam_resource in candidate_index.project_iam_resources:
+        if not data_store_project or gcp_facts(project_iam_resource).project != data_store_project:
+            continue
+        for unknown in scoped_unknown_bindings(project_iam_resource):
+            extra = role_inputs(unknown.role, unknown.role is None)
+            if extra is None or not members_match(unknown.members, not unknown.members):
+                continue
+            inputs.extend([*unknown.inputs, *extra])
+        for role, member in _project_iam_binding_members(project_iam_resource):
+            unknown_permissions = custom_role_unknown_permissions_input(role, custom_roles)
+            if unknown_permissions and _member_identities(member, inventory) & workload_members:
+                inputs.append(unknown_permissions)
+
+    for binding in gcp_facts(data_store).bindings:
+        role = str(binding.get("role") or "")
+        unknown_permissions = custom_role_unknown_permissions_input(role, custom_roles)
+        if unknown_permissions and any(
+            _member_identities(member, inventory) & workload_members for member in binding_members(binding)
+        ):
+            inputs.append(unknown_permissions)
+    return dedupe(inputs)
+
+
+def _member_identities(member: str, inventory: ResourceInventory) -> set[str]:
+    """A member string plus the email identity of an in-plan service-account placeholder."""
+    identities = {member}
+    prefix = "serviceAccount:"
+    if member.startswith(prefix):
+        account = inventory.get_by_address(member.removeprefix(prefix))
+        if account is not None and account.resource_type == GcpResourceType.SERVICE_ACCOUNT:
+            email = gcp_facts(account).service_account_email
+            identity = service_account_member(email) if email else None
+            if identity:
+                identities.add(identity)
+    return identities
 
 
 def _project_iam_binding_members(resource: NormalizedResource) -> list[tuple[str, str]]:

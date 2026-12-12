@@ -6,7 +6,7 @@ import unittest
 from tests.helpers.paths import FIXTURES_DIR
 from tests.helpers.unknown_plans import analyze_with_unknown, findings_for, undecided
 from tfstride.app import TfStride
-from tfstride.models import AnalysisResult, BoundaryType
+from tfstride.models import AnalysisResult, BoundaryType, Severity
 
 
 def _unknown_boundaries(result: AnalysisResult) -> dict[tuple[str, str], tuple[str, ...]]:
@@ -60,6 +60,59 @@ class UnknownAuthorizationBoundaryTests(unittest.TestCase):
         observation = undecided(result)[rule_id]
         self.assertIn("aws_secretsmanager_secret.app", observation["affected_resources"])
         self.assertEqual(observation["unknown_inputs"], ["aws_iam_role.task.inline_policy"])
+
+    def test_gcp_public_workload_path_through_unknown_binding_fails_closed(self) -> None:
+        rule_id = "gcp-public-workload-sensitive-data-access"
+        cases = (
+            ("sample_gcp_plan.json", "google_bigquery_dataset_iam_binding.analytics_viewers", "members"),
+            ("sample_gcp_plan.json", "google_bigquery_dataset_iam_binding.analytics_viewers", "role"),
+            ("sample_gcp_serverless_plan.json", "google_secret_manager_secret_iam_member.function_accessor", "member"),
+        )
+        for fixture, binding, attribute in cases:
+            with self.subTest(binding=binding, attribute=attribute):
+                result = analyze_with_unknown(fixture, {binding: [attribute]})
+
+                finding = next(
+                    item
+                    for item in findings_for(result, rule_id)
+                    if any(f"{binding}.{attribute}" in value for e in item.evidence for value in e.values)
+                )
+                self.assertEqual(finding.severity, Severity.HIGH)
+                self.assertIn("only known after apply", finding.rationale)
+                self.assertTrue(
+                    any(inputs == (f"{binding}.{attribute}",) for inputs in _unknown_boundaries(result).values())
+                )
+
+    def test_established_data_paths_decide_the_gcp_finding(self) -> None:
+        # The Cloud Run service keeps its own exact secret path when another workload's
+        # binding is unknown, so its finding carries no unknown-input evidence.
+        rule_id = "gcp-public-workload-sensitive-data-access"
+        result = analyze_with_unknown(
+            "sample_gcp_serverless_plan.json",
+            {"google_secret_manager_secret_iam_member.function_accessor": ["member"]},
+        )
+
+        cloud_run = next(
+            item
+            for item in findings_for(result, rule_id)
+            if item.affected_resources[0] == "google_cloud_run_v2_service.api"
+        )
+        self.assertNotIn("unknown_inputs", {item.key for item in cloud_run.evidence})
+
+    def test_gcp_service_account_key_with_unknown_grants_fails_closed(self) -> None:
+        rule_id = "gcp-service-account-key-effective-access"
+        binding = "google_bigquery_dataset_iam_binding.analytics_viewers"
+        for attribute in ("members", "role"):
+            with self.subTest(attribute=attribute):
+                known = findings_for(TfStride().analyze_plan(FIXTURES_DIR / "gcp" / "sample_gcp_plan.json"), rule_id)
+                result = analyze_with_unknown("sample_gcp_plan.json", {binding: [attribute]})
+
+                self.assertTrue(known)
+                finding = findings_for(result, rule_id)[0]
+                evidence = {item.key: item.values for item in finding.evidence}
+                self.assertEqual(finding.severity, Severity.HIGH)
+                self.assertEqual(evidence["unknown_inputs"], [f"{binding}.{attribute}"])
+                self.assertEqual(evidence["possible_grant_sources"], [binding])
 
 
 if __name__ == "__main__":
