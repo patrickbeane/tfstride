@@ -181,6 +181,7 @@ class AzureManagedIdentityRoleAssignmentTests(unittest.TestCase):
                 "target_resource_address": None,
                 "target_resource_type": None,
                 "breadth_signals": ["subscription_scope"],
+                "resolved_managed_identity_address": virtual_machine.address,
             },
         )
         self.assertIn(
@@ -420,6 +421,7 @@ class AzureManagedIdentityRoleAssignmentTests(unittest.TestCase):
                     ROLE_ASSIGNMENT_CAPABLE,
                     STORAGE_DATA_PLANE,
                 ],
+                "resolved_managed_identity_address": identity.address,
                 "resolved_role_definition_address": "azurerm_role_definition.custom_role",
                 "breadth_mitigations": [
                     "not_action=Microsoft.Authorization/elevateAccess/Action",

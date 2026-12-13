@@ -316,9 +316,9 @@ def _assignment_grants_sensitive_resource_access(assignment: Mapping[str, Any]) 
 
 
 def _assignment_has_known_role_and_principal(assignment: Mapping[str, Any]) -> bool:
+    principal_established = assignment.get("principal_id") or assignment.get("resolved_managed_identity_address")
     return bool(
-        assignment.get("principal_id")
-        and (assignment.get("role_definition_name") or assignment.get("role_definition_id"))
+        principal_established and (assignment.get("role_definition_name") or assignment.get("role_definition_id"))
     )
 
 
@@ -403,7 +403,9 @@ def _public_workloads_by_identity_address(context: RuleEvaluationContext) -> dic
         if not _is_public_workload(workload, context):
             continue
         facts = azure_facts(workload)
-        if facts.has_system_assigned_identity and facts.principal_id:
+        # A system-assigned identity is the workload itself, even before its principal id
+        # is known after apply.
+        if facts.has_system_assigned_identity:
             public_workloads_by_identity.setdefault(workload.address, []).append(workload)
         for reference in facts.attached_identity_references:
             identity = identity_by_reference.unique_candidate(reference)

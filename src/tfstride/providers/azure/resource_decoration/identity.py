@@ -117,10 +117,11 @@ class DecorateManagedIdentityRoleAssignmentsStage:
             ]
         )
 
-        principal_id = facts.principal_id
+        # A symbolically resolved principal names the identity even when both principal
+        # ids are only known after apply, which is the normal first-apply case.
         identity = _resolved_managed_identity(facts, context)
         if identity is None:
-            identity = principal_index.unique_candidate(principal_id)
+            identity = principal_index.unique_candidate(facts.principal_id)
         privileged_posture = build_azure_privileged_access_posture(
             role_assignment,
             scope_kind=scope_kind,
@@ -133,7 +134,7 @@ class DecorateManagedIdentityRoleAssignmentsStage:
         facts.set_privileged_access_grants(privileged_grants)
         facts.extend_iam_assignment_posture_uncertainties(privileged_posture.unresolved_assignments)
 
-        if not principal_id or identity is None:
+        if identity is None:
             return
 
         facts.set_resolved_managed_identity_address(identity.address)
@@ -264,6 +265,8 @@ def _role_assignment_record(
         "target_resource_type": target_resource.resource_type if target_resource else None,
         "breadth_signals": list(breadth_signals),
     }
+    if facts.resolved_managed_identity_address:
+        record["resolved_managed_identity_address"] = facts.resolved_managed_identity_address
     if facts.resolved_role_definition_address:
         record["resolved_role_definition_address"] = facts.resolved_role_definition_address
     if facts.role_assignment_breadth_mitigations:

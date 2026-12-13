@@ -476,6 +476,7 @@ class AzureManagedIdentityNormalizerTests(unittest.TestCase):
                     "target_resource_address": "azurerm_user_assigned_identity.deploy",
                     "target_resource_type": AzureResourceType.USER_ASSIGNED_IDENTITY,
                     "breadth_signals": [],
+                    "resolved_managed_identity_address": identity.address,
                 }
             ],
         )
