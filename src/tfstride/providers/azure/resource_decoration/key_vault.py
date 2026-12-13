@@ -4,6 +4,7 @@ from tfstride.models import NormalizedResource
 from tfstride.providers.azure.resource_facts import AzureResourceFacts, azure_facts
 from tfstride.providers.azure.resource_index import AzureDecorationContext
 from tfstride.providers.azure.resource_types import AzureResourceType
+from tfstride.providers.azure.role_assignment_unknowns import UNKNOWN_INPUTS_KEY, role_assignment_unknown_inputs
 
 _KEY_VAULT_CHILD_TYPES = frozenset(
     {
@@ -113,8 +114,11 @@ class DecorateKeyVaultRelationshipsStage:
             facts.set_resolved_key_vault_address(vault.address)
             vault_facts = azure_facts(vault)
             vault_facts.add_key_vault_related_resource_address(role_assignment.address)
+            unknown_inputs = role_assignment_unknown_inputs(role_assignment)
             for assignment in facts.key_vault_role_assignments:
-                vault_facts.add_key_vault_role_assignment(assignment)
+                vault_facts.add_key_vault_role_assignment(
+                    {**assignment, UNKNOWN_INPUTS_KEY: unknown_inputs} if unknown_inputs else assignment
+                )
             vault_facts.extend_key_vault_authorization_uncertainties(
                 [
                     f"{role_assignment.address}: {uncertainty}"

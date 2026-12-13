@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from tfstride.analysis.finding_factory import FindingFactory
@@ -11,6 +11,7 @@ from tfstride.analysis.finding_helpers import (
     evidence_item,
 )
 from tfstride.analysis.rule_definitions import RuleEvaluationContext
+from tfstride.analysis.undecided import fail_closed_or_undecided, unknown_input_evidence
 from tfstride.identity import PrivilegedAccessGrant
 from tfstride.models import BoundaryType, EvidenceItem, Finding
 from tfstride.providers.azure.app_service_ingress_helpers import app_service_ingress
@@ -25,12 +26,23 @@ from tfstride.providers.azure.resource_types import (
     AzureResourceType,
 )
 from tfstride.providers.azure.resource_utils import azure_reference_key, azure_resource_references
+from tfstride.providers.azure.role_assignment_unknowns import (
+    record_role_unknown,
+    record_scope_unknown,
+    record_unknown_inputs,
+    records_unknown_inputs,
+    unresolved_principal_inputs,
+)
 from tfstride.providers.coercion import dedupe_strings
 from tfstride.providers.resource_reference_index import (
     ResourceReferenceIndex,
     build_resource_reference_index,
 )
 
+_UNKNOWN_GRANT_RATIONALE = (
+    " The role or scope of at least one grant is only known after apply, so it is "
+    "evaluated at its most permissive value; review the resolved values after apply."
+)
 _AZURE_WORKLOAD_RESOURCE_TYPES = tuple(sorted(AZURE_COMPUTE_RESOURCE_TYPES | AZURE_APP_SERVICE_RESOURCE_TYPES))
 
 
@@ -54,9 +66,20 @@ class AzureManagedIdentityRuleDetectors:
                 for assignment in facts.managed_identity_role_assignments
                 if _is_broad_managed_identity_assignment(assignment)
             ]
+            unknown_inputs: list[str] = []
+            if not assignments:
+                # Established broad grants decide the finding. Otherwise a grant whose role
+                # or scope is only known after apply is evaluated at its broadest value.
+                assignments = [
+                    assignment
+                    for assignment in facts.managed_identity_role_assignments
+                    if _may_be_broad_managed_identity_assignment(assignment)
+                ]
+                unknown_inputs = records_unknown_inputs(assignments)
             if not assignments:
                 continue
             signals = _assignment_breadth_signals(assignments)
+            worst_case_signals = _worst_case_breadth_signals(assignments) if unknown_inputs else signals
             key_vault_paths = app_service_key_vault_paths_for_assignments(
                 context.inventory,
                 identity.address,
@@ -64,51 +87,64 @@ class AzureManagedIdentityRuleDetectors:
             )
             severity_reasoning = build_severity_reasoning(
                 internet_exposure=False,
-                privilege_breadth=3 if "broad_builtin_role" in signals else 2,
-                data_sensitivity=2 if "sensitive_resource_scope" in signals else 1,
+                privilege_breadth=3 if "broad_builtin_role" in worst_case_signals else 2,
+                data_sensitivity=2 if "sensitive_resource_scope" in worst_case_signals else 1,
                 lateral_movement=1,
-                blast_radius=2 if "subscription_scope" in signals else 1,
+                blast_radius=2 if "subscription_scope" in worst_case_signals else 1,
             )
-            findings.append(
-                self._finding_factory.build(
-                    rule_id=rule_id,
-                    severity=severity_reasoning.severity,
-                    affected_resources=dedupe_addresses(
-                        [
-                            identity.address,
-                            *_path_values(key_vault_paths, "workload_address"),
-                            *_assignment_values(assignments, "source"),
-                            *_assignment_values(assignments, "target_resource_address"),
-                            *_path_values(key_vault_paths, "key_vault_address"),
-                            *_path_values(key_vault_paths, "secret_resource_address"),
-                        ]
+            finding = self._finding_factory.build(
+                rule_id=rule_id,
+                severity=severity_reasoning.severity,
+                affected_resources=dedupe_addresses(
+                    [
+                        identity.address,
+                        *_path_values(key_vault_paths, "workload_address"),
+                        *_assignment_values(assignments, "source"),
+                        *_assignment_values(assignments, "target_resource_address"),
+                        *_path_values(key_vault_paths, "key_vault_address"),
+                        *_path_values(key_vault_paths, "secret_resource_address"),
+                    ]
+                ),
+                trust_boundary_id=None,
+                rationale=(
+                    f"{identity.display_name} has Azure role assignments with broad scope or high-impact "
+                    "built-in roles. These grants expand what the managed identity can do if the workload "
+                    "or deployment path using it is compromised." + (_UNKNOWN_GRANT_RATIONALE if unknown_inputs else "")
+                ),
+                evidence=collect_evidence(
+                    evidence_item("managed_identity", _managed_identity_evidence(identity)),
+                    evidence_item("role_assignments", _describe_role_assignments(assignments)),
+                    evidence_item("breadth_signals", signals),
+                    evidence_item(
+                        "app_service_key_vault_access_paths",
+                        key_vault_access_path_evidence(key_vault_paths),
                     ),
-                    trust_boundary_id=None,
-                    rationale=(
-                        f"{identity.display_name} has Azure role assignments with broad scope or high-impact "
-                        "built-in roles. These grants expand what the managed identity can do if the workload "
-                        "or deployment path using it is compromised."
+                    evidence_item(
+                        "privileged_access",
+                        _privileged_access_evidence(facts.privileged_access_grants),
                     ),
-                    evidence=collect_evidence(
-                        evidence_item("managed_identity", _managed_identity_evidence(identity)),
-                        evidence_item("role_assignments", _describe_role_assignments(assignments)),
-                        evidence_item("breadth_signals", signals),
-                        evidence_item(
-                            "app_service_key_vault_access_paths",
-                            key_vault_access_path_evidence(key_vault_paths),
-                        ),
-                        evidence_item(
-                            "privileged_access",
-                            _privileged_access_evidence(facts.privileged_access_grants),
-                        ),
-                        evidence_item(
-                            "privilege_categories",
-                            _privileged_access_categories(facts.privileged_access_grants),
-                        ),
+                    evidence_item(
+                        "privilege_categories",
+                        _privileged_access_categories(facts.privileged_access_grants),
                     ),
-                    severity_reasoning=severity_reasoning,
-                )
+                    unknown_input_evidence(unknown_inputs),
+                ),
+                severity_reasoning=severity_reasoning,
             )
+            if not unknown_inputs:
+                findings.append(finding)
+                continue
+            decided = fail_closed_or_undecided(
+                context,
+                rule_id=rule_id,
+                worst_case=severity_reasoning,
+                affected_resources=finding.affected_resources,
+                unknown_inputs=unknown_inputs,
+                build_finding=lambda finding=finding: finding,
+            )
+            if decided is not None:
+                findings.append(decided)
+        _record_unresolved_principals(context, rule_id, _may_be_broad_with_established_principal)
         return findings
 
     def detect_public_workload_sensitive_resource_access(
@@ -128,23 +164,31 @@ class AzureManagedIdentityRuleDetectors:
             if not public_workloads:
                 continue
             key_vault_paths = key_vault_paths_by_identity.get(identity.address, [])
+            linked = azure_facts(identity).managed_identity_role_assignments
             assignments = [
-                assignment
-                for assignment in azure_facts(identity).managed_identity_role_assignments
-                if _assignment_grants_sensitive_resource_access(assignment)
+                assignment for assignment in linked if _assignment_grants_sensitive_resource_access(assignment)
             ]
             if not any(workload.resource_type in AZURE_COMPUTE_RESOURCE_TYPES for workload in public_workloads):
-                assignments = [
+                linked = [
                     assignment
-                    for assignment in assignments
+                    for assignment in linked
                     if not _assignment_targets_key_vault_resource(assignment, inventory)
                 ]
+                assignments = [assignment for assignment in assignments if assignment in linked]
+            unknown_inputs: list[str] = []
+            if not assignments and not key_vault_paths:
+                # Established paths decide the finding. Otherwise a grant whose role or
+                # scope is only known after apply is evaluated at its most permissive value.
+                assignments = [assignment for assignment in linked if _may_grant_sensitive_resource_access(assignment)]
+                unknown_inputs = records_unknown_inputs(assignments)
             if not assignments and not key_vault_paths:
                 continue
 
             boundary = _first_public_workload_boundary(public_workloads, context)
-            broad_privilege = "broad_builtin_role" in _assignment_breadth_signals(assignments) or any(
-                _key_vault_path_has_broad_privilege(path) for path in key_vault_paths
+            broad_privilege = (
+                "broad_builtin_role" in _assignment_breadth_signals(assignments)
+                or any(record_role_unknown(assignment) for assignment in assignments)
+                or any(_key_vault_path_has_broad_privilege(path) for path in key_vault_paths)
             )
             severity_reasoning = build_severity_reasoning(
                 internet_exposure=True,
@@ -153,40 +197,55 @@ class AzureManagedIdentityRuleDetectors:
                 lateral_movement=1,
                 blast_radius=2,
             )
-            findings.append(
-                self._finding_factory.build(
-                    rule_id=rule_id,
-                    severity=severity_reasoning.severity,
-                    affected_resources=dedupe_addresses(
-                        [
-                            *(workload.address for workload in public_workloads),
-                            *([] if identity in public_workloads else [identity.address]),
-                            *_assignment_values(assignments, "source"),
-                            *_assignment_values(assignments, "target_resource_address"),
-                            *_path_values(key_vault_paths, "grant_source_address"),
-                            *_path_values(key_vault_paths, "key_vault_address"),
-                            *_path_values(key_vault_paths, "secret_resource_address"),
-                        ]
-                    ),
-                    trust_boundary_id=boundary.identifier if boundary else None,
-                    rationale=_public_sensitive_path_rationale(
-                        identity.display_name,
-                        has_exact_key_vault_paths=bool(key_vault_paths),
-                        has_sensitive_assignments=bool(assignments),
-                    ),
-                    evidence=collect_evidence(
-                        evidence_item("public_workloads", _public_workload_evidence(public_workloads)),
-                        *_app_workload_ingress_evidence(public_workloads, context),
-                        evidence_item("managed_identity", _managed_identity_evidence(identity)),
-                        evidence_item("sensitive_resource_assignments", _describe_role_assignments(assignments)),
-                        evidence_item(
-                            "app_service_key_vault_access_paths",
-                            key_vault_access_path_evidence(key_vault_paths),
-                        ),
-                    ),
-                    severity_reasoning=severity_reasoning,
+            finding = self._finding_factory.build(
+                rule_id=rule_id,
+                severity=severity_reasoning.severity,
+                affected_resources=dedupe_addresses(
+                    [
+                        *(workload.address for workload in public_workloads),
+                        *([] if identity in public_workloads else [identity.address]),
+                        *_assignment_values(assignments, "source"),
+                        *_assignment_values(assignments, "target_resource_address"),
+                        *_path_values(key_vault_paths, "grant_source_address"),
+                        *_path_values(key_vault_paths, "key_vault_address"),
+                        *_path_values(key_vault_paths, "secret_resource_address"),
+                    ]
+                ),
+                trust_boundary_id=boundary.identifier if boundary else None,
+                rationale=_public_sensitive_path_rationale(
+                    identity.display_name,
+                    has_exact_key_vault_paths=bool(key_vault_paths),
+                    has_sensitive_assignments=bool(assignments),
                 )
+                + (_UNKNOWN_GRANT_RATIONALE if unknown_inputs else ""),
+                evidence=collect_evidence(
+                    evidence_item("public_workloads", _public_workload_evidence(public_workloads)),
+                    *_app_workload_ingress_evidence(public_workloads, context),
+                    evidence_item("managed_identity", _managed_identity_evidence(identity)),
+                    evidence_item("sensitive_resource_assignments", _describe_role_assignments(assignments)),
+                    evidence_item(
+                        "app_service_key_vault_access_paths",
+                        key_vault_access_path_evidence(key_vault_paths),
+                    ),
+                    unknown_input_evidence(unknown_inputs),
+                ),
+                severity_reasoning=severity_reasoning,
             )
+            if not unknown_inputs:
+                findings.append(finding)
+                continue
+            decided = fail_closed_or_undecided(
+                context,
+                rule_id=rule_id,
+                worst_case=severity_reasoning,
+                affected_resources=finding.affected_resources,
+                unknown_inputs=unknown_inputs,
+                build_finding=lambda finding=finding: finding,
+            )
+            if decided is not None:
+                findings.append(decided)
+        if public_workloads_by_identity:
+            _record_unresolved_principals(context, rule_id, _may_grant_sensitive_with_established_principal)
         return findings
 
 
@@ -313,6 +372,70 @@ def _assignment_grants_sensitive_resource_access(assignment: Mapping[str, Any]) 
     if "sensitive_resource_scope" not in _assignment_breadth_signal_set(assignment):
         return False
     return _role_name(assignment) in _SENSITIVE_RESOURCE_ACCESS_ROLE_NAMES
+
+
+def _may_be_broad_managed_identity_assignment(assignment: Mapping[str, Any]) -> bool:
+    # An unknown role may be a broad built-in role, and an unknown scope may be the
+    # subscription, so either one leaves the grant possibly broad.
+    return record_role_unknown(assignment) or record_scope_unknown(assignment)
+
+
+def _may_grant_sensitive_resource_access(assignment: Mapping[str, Any]) -> bool:
+    if not record_unknown_inputs(assignment):
+        return False
+    role_may_match = record_role_unknown(assignment) or _role_name(assignment) in _SENSITIVE_RESOURCE_ACCESS_ROLE_NAMES
+    scope_may_match = record_scope_unknown(assignment) or (
+        "sensitive_resource_scope" in _assignment_breadth_signal_set(assignment)
+    )
+    return role_may_match and scope_may_match
+
+
+def _worst_case_breadth_signals(assignments: list[Mapping[str, Any]]) -> list[str]:
+    signals = _assignment_breadth_signals(assignments)
+    if any(record_role_unknown(assignment) for assignment in assignments):
+        signals.append("broad_builtin_role")
+    if any(record_scope_unknown(assignment) for assignment in assignments):
+        signals.extend(("subscription_scope", "sensitive_resource_scope"))
+    return dedupe_strings(signals)
+
+
+def _record_unresolved_principals(
+    context: RuleEvaluationContext,
+    rule_id: str,
+    may_match: Callable[[Mapping[str, Any]], bool],
+) -> None:
+    """Observe assignments whose principal is unknown and names no identity in the plan.
+
+    These rules report per managed identity. Without a principal there is no identity
+    to report against, so the rule is undecided for the assignment rather than failed
+    closed. A principal referenced from an identity in this plan resolves symbolically
+    and is evaluated normally.
+    """
+    inventory = context.inventory
+    if not _managed_identity_resources(inventory):
+        return
+    for assignment in inventory.by_type(AzureResourceType.ROLE_ASSIGNMENT):
+        principal_inputs = unresolved_principal_inputs(assignment)
+        if not principal_inputs:
+            continue
+        records = azure_facts(assignment).key_vault_role_assignments
+        # Evaluate the known role and scope as if the principal were an identity here.
+        record = {**(records[0] if records else {}), "principal_id": principal_inputs[0]}
+        if not may_match(record):
+            continue
+        context.undecided.record(
+            rule_id=rule_id,
+            affected_resources=[assignment.address],
+            unknown_inputs=[*principal_inputs, *record_unknown_inputs(record)],
+        )
+
+
+def _may_be_broad_with_established_principal(assignment: Mapping[str, Any]) -> bool:
+    return _is_broad_managed_identity_assignment(assignment) or _may_be_broad_managed_identity_assignment(assignment)
+
+
+def _may_grant_sensitive_with_established_principal(assignment: Mapping[str, Any]) -> bool:
+    return _assignment_grants_sensitive_resource_access(assignment) or _may_grant_sensitive_resource_access(assignment)
 
 
 def _assignment_has_known_role_and_principal(assignment: Mapping[str, Any]) -> bool:

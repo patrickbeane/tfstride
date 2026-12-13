@@ -15,6 +15,7 @@ from tfstride.providers.azure.resource_types import (
     AZURE_COMPUTE_RESOURCE_TYPES,
     AzureResourceType,
 )
+from tfstride.providers.azure.role_assignment_unknowns import UNKNOWN_INPUTS_KEY, role_assignment_unknown_inputs
 from tfstride.providers.resource_reference_index import (
     ResourceReferenceIndex,
     build_resource_reference_index,
@@ -265,6 +266,9 @@ def _role_assignment_record(
         "target_resource_type": target_resource.resource_type if target_resource else None,
         "breadth_signals": list(breadth_signals),
     }
+    unknown_inputs = role_assignment_unknown_inputs(role_assignment)
+    if unknown_inputs:
+        record[UNKNOWN_INPUTS_KEY] = unknown_inputs
     if facts.resolved_managed_identity_address:
         record["resolved_managed_identity_address"] = facts.resolved_managed_identity_address
     if facts.resolved_role_definition_address:

@@ -356,7 +356,9 @@ class AzureManagedIdentityRuleTests(unittest.TestCase):
         self.assertIn("identity_type=SystemAssigned", evidence["managed_identity"])
         self.assertEqual(evidence["breadth_signals"], ["subscription_scope", "broad_builtin_role"])
 
-    def test_unknown_role_assignment_data_does_not_infer_broad_rbac(self) -> None:
+    def test_unknown_role_assignment_role_fails_closed(self) -> None:
+        # The role may be a broad built-in role, which makes the worst case high, so the
+        # finding is reported with the unknown input named rather than going quiet.
         _, _, findings = _evaluate(
             [
                 _user_assigned_identity(),
@@ -368,7 +370,11 @@ class AzureManagedIdentityRuleTests(unittest.TestCase):
             "azure-managed-identity-broad-rbac",
         )
 
-        self.assertEqual(findings, [])
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].severity.value, "high")
+        self.assertIn("only known after apply", findings[0].rationale)
+        evidence = {item.key: item.values for item in findings[0].evidence}
+        self.assertEqual(evidence["unknown_inputs"], ["azurerm_role_assignment.assignment.role_definition_name"])
 
     def test_public_user_assigned_identity_path_to_storage_is_detected(self) -> None:
         _, boundaries, findings = _evaluate(

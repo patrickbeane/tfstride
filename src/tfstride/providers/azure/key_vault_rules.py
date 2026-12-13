@@ -13,10 +13,17 @@ from tfstride.analysis.finding_helpers import (
     evidence_item,
 )
 from tfstride.analysis.rule_definitions import RuleEvaluationContext
+from tfstride.analysis.undecided import fail_closed_or_undecided, unknown_input_evidence
 from tfstride.key_management import ManagedKeyLifecycleIssue, ManagedKeyLifecyclePosture
 from tfstride.models import BoundaryType, Finding, NormalizedResource
 from tfstride.providers.azure.resource_facts import AzureResourceFacts, azure_facts
 from tfstride.providers.azure.resource_types import AzureResourceType
+from tfstride.providers.azure.role_assignment_unknowns import (
+    record_role_unknown,
+    record_scope_unknown,
+    record_unknown_inputs,
+    records_unknown_inputs,
+)
 
 
 class AzureKeyVaultRuleDetectors:
@@ -94,6 +101,14 @@ class AzureKeyVaultRuleDetectors:
                 for assignment in facts.key_vault_role_assignments
                 if _role_assignment_is_privileged(assignment)
             ]
+            unknown_inputs: list[str] = []
+            if not privileged_policies and not privileged_assignments:
+                # Established grants decide the finding. Otherwise a vault-scoped grant
+                # whose role is only known after apply may be a privileged role.
+                privileged_assignments = [
+                    assignment for assignment in facts.key_vault_role_assignments if record_role_unknown(assignment)
+                ]
+                unknown_inputs = records_unknown_inputs(privileged_assignments)
             if not privileged_policies and not privileged_assignments:
                 continue
             source_addresses = [
@@ -108,34 +123,53 @@ class AzureKeyVaultRuleDetectors:
                 lateral_movement=0,
                 blast_radius=1,
             )
-            findings.append(
-                self._finding_factory.build(
-                    rule_id=rule_id,
-                    severity=severity_reasoning.severity,
-                    affected_resources=dedupe_addresses([vault.address, *source_addresses]),
-                    trust_boundary_id=None,
-                    rationale=(
-                        f"{vault.display_name} grants broad data-plane or authorization-management authority "
-                        "through a Key Vault access policy or vault-scoped Azure role assignment. This "
-                        "identity risk is present independently of whether the vault public endpoint is reachable."
+            finding = self._finding_factory.build(
+                rule_id=rule_id,
+                severity=severity_reasoning.severity,
+                affected_resources=dedupe_addresses([vault.address, *source_addresses]),
+                trust_boundary_id=None,
+                rationale=(
+                    f"{vault.display_name} grants broad data-plane or authorization-management authority "
+                    "through a Key Vault access policy or vault-scoped Azure role assignment. This "
+                    "identity risk is present independently of whether the vault public endpoint is reachable."
+                    + (
+                        " The role of a vault-scoped assignment is only known after apply, so it is "
+                        "evaluated as a privileged role; review the resolved role after apply."
+                        if unknown_inputs
+                        else ""
+                    )
+                ),
+                evidence=collect_evidence(
+                    evidence_item(
+                        "privileged_access_policies",
+                        [_describe_access_policy(policy) for policy in privileged_policies],
                     ),
-                    evidence=collect_evidence(
-                        evidence_item(
-                            "privileged_access_policies",
-                            [_describe_access_policy(policy) for policy in privileged_policies],
-                        ),
-                        evidence_item(
-                            "privileged_role_assignments",
-                            [_describe_role_assignment(assignment) for assignment in privileged_assignments],
-                        ),
-                        evidence_item(
-                            "authorization_scope",
-                            ["identity authorization is evaluated separately from network exposure"],
-                        ),
+                    evidence_item(
+                        "privileged_role_assignments",
+                        [_describe_role_assignment(assignment) for assignment in privileged_assignments],
                     ),
-                    severity_reasoning=severity_reasoning,
-                )
+                    evidence_item(
+                        "authorization_scope",
+                        ["identity authorization is evaluated separately from network exposure"],
+                    ),
+                    unknown_input_evidence(unknown_inputs),
+                ),
+                severity_reasoning=severity_reasoning,
             )
+            if not unknown_inputs:
+                findings.append(finding)
+                continue
+            decided = fail_closed_or_undecided(
+                context,
+                rule_id=rule_id,
+                worst_case=severity_reasoning,
+                affected_resources=finding.affected_resources,
+                unknown_inputs=unknown_inputs,
+                build_finding=lambda finding=finding: finding,
+            )
+            if decided is not None:
+                findings.append(decided)
+        _record_unknown_vault_scopes(context, rule_id)
         return findings
 
     def detect_purge_protection_disabled(
@@ -613,6 +647,25 @@ def _access_policy_is_privileged(policy: Mapping[str, Any]) -> bool:
         if permissions & _PRIVILEGED_KEY_VAULT_PERMISSIONS:
             return True
     return False
+
+
+def _record_unknown_vault_scopes(context: RuleEvaluationContext, rule_id: str) -> None:
+    # An assignment whose scope is only known after apply may target any vault here.
+    # With no vault to report against, the rule is undecided for the assignment.
+    if not context.inventory.by_type(AzureResourceType.KEY_VAULT):
+        return
+    for assignment in context.inventory.by_type(AzureResourceType.ROLE_ASSIGNMENT):
+        records = azure_facts(assignment).key_vault_role_assignments
+        record = records[0] if records else {}
+        if not record_scope_unknown(record):
+            continue
+        if not (record_role_unknown(record) or _role_assignment_is_privileged(record)):
+            continue
+        context.undecided.record(
+            rule_id=rule_id,
+            affected_resources=[assignment.address],
+            unknown_inputs=record_unknown_inputs(record),
+        )
 
 
 def _role_assignment_is_privileged(assignment: Mapping[str, Any]) -> bool:
