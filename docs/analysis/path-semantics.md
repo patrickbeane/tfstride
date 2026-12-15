@@ -45,10 +45,15 @@ Coverage so far:
 | `gcp-project-iam-broad-principal`, `gcp-org-folder-iam-broad-principal` | `member` / `members` | Observe |
 | `gcp-inherited-iam-blast-radius`, `gcp-inherited-iam-sensitive-resource-access` | ancestor grant `role` / `member`, custom-role `permissions` | Decided at worst case when known parts decide it; otherwise fail closed when high, else observe |
 | `gcp-public-workload-sensitive-data-access` | invoker binding of a workload with public ingress | Fail closed |
-
 | `aws-private-data-transitive-exposure` | the terminal workload's role policy (via an unknown-authorization boundary) | Observe (the path is at most medium) |
 | `gcp-public-workload-sensitive-data-access` | data-store or project IAM bindings (via an unknown-authorization boundary) | Fail closed |
 | `gcp-service-account-key-effective-access` | bindings that grant the keyed service account access | Fail closed when high, otherwise observe |
+| `azure-managed-identity-broad-rbac`, `azure-public-workload-sensitive-resource-access` | role assignment `role_definition_name` / `role_definition_id` / `scope` | Fail closed (worst case is always high) |
+| `azure-managed-identity-broad-rbac`, `azure-public-workload-sensitive-resource-access` | role assignment `principal_id` that names no identity in the plan | Observe |
+| `azure-key-vault-privileged-access` | vault-scoped assignment role | Fail closed |
+| `azure-key-vault-privileged-access` | assignment `scope` | Observe |
+
+An Azure role or scope counts as unknown only when neither the name nor the id (or an in-plan custom role definition) is known after symbolic resolution. An unknown role is evaluated as a broad built-in role, and an unknown scope as the subscription or a sensitive resource. When the unknown value decides *which* resource a finding is about, there is nothing to report against, so the rule observes instead: an unresolved principal for the per-identity rules, or an unknown scope for the per-vault rule. A `principal_id` that references an identity in the plan (`azurerm_user_assigned_identity.x.principal_id`, or a workload's `identity[0].principal_id`) resolves symbolically and is evaluated normally, even though both principal ids are only known after apply.
 
 ### Unknown-authorization boundaries
 
