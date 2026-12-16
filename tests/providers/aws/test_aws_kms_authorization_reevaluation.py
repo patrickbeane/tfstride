@@ -227,6 +227,7 @@ class _Reevaluation:
     normalized: list[Finding]
     preparations: tuple[PreparedAnalysis, ...]
     retained_metadata: dict[str, dict[str, object]]
+    change: str = ""
 
 
 def _reevaluate(
@@ -264,12 +265,18 @@ def reevaluation(request: pytest.FixtureRequest, scenario: tuple[_KmsCase, _Basi
     inputs = _resources(case, basis)
     changed = deepcopy(inputs)
     address = _change_authorization(changed, case, basis, request.param)
-    return _reevaluate(inputs, changed, address, case.rule_id)
+    return replace(_reevaluate(inputs, changed, address, case.rule_id), change=request.param)
 
 
 def _assert_coherent_replacement(observed: _Reevaluation) -> None:
     assert len(observed.before) == 1
-    assert observed.normalized == []
+    if observed.change == "unknown_identity_policy":
+        # An identity policy known only after apply fails closed: the finding is still
+        # reported, but only as the unknown-input worst case.
+        assert observed.normalized
+        assert all("unknown_inputs" in {item.key for item in finding.evidence} for finding in observed.normalized)
+    else:
+        assert observed.normalized == []
     source = _resource(observed.retained, observed.changed_address)
     original_source = _resource(observed.original, observed.changed_address)
     assert source is _resource(observed.fresh, observed.changed_address)

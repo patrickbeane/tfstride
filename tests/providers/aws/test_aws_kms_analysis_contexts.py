@@ -285,7 +285,14 @@ def test_negative_results_are_cached_across_workloads_and_rules(state: str, work
     assert len(_evaluate(engine, _prepare(engine, original))) == workloads * len(_RULE_IDS)
     with _measure_kms_work() as work:
         prepared = _prepare(engine, inventory)
-        assert _evaluate(engine, prepared) == _evaluate(engine, prepared) == []
+        findings = _evaluate(engine, prepared)
+        assert findings == _evaluate(engine, prepared)
+        if state == "unknown":
+            # The unknown identity policy fails closed for the workload that runs as it.
+            assert findings
+            assert all("unknown_inputs" in {item.key for item in finding.evidence} for finding in findings)
+        else:
+            assert findings == []
         context = prepared.indexes.require_provider_extension(AwsAnalysisIndexes).kms_authorization
         assert context is not None
         for case in _CASES[:3]:

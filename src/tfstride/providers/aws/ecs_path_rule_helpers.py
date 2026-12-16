@@ -54,12 +54,16 @@ class EcsPublicIngress:
     service_address: str
     paths: tuple[AwsEcsPublicIngressAssessment, ...]
 
-    def current_workload_paths(self, paths: Iterable[_Path]) -> list[_Path]:
-        task_addresses = {
+    @property
+    def task_definition_addresses(self) -> set[str]:
+        return {
             proof["task_definition_address"]
             for assessment in self.paths
             for proof in assessment.provider_record()["checks"]["container_binding"]["evidence"]
         }
+
+    def current_workload_paths(self, paths: Iterable[_Path]) -> list[_Path]:
+        task_addresses = self.task_definition_addresses
         return [
             path
             for path in paths

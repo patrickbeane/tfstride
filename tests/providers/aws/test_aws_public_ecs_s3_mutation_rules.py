@@ -58,7 +58,7 @@ def _evaluate(resources: list[TerraformResource]):
 
 
 class AwsPublicEcsS3MutationRuleTests(unittest.TestCase):
-    def test_incomplete_policy_evidence_does_not_emit_a_mutation_finding(self) -> None:
+    def test_incomplete_policy_evidence_is_decided_by_the_unknown_input_policy(self) -> None:
         for label, policy_resources in _incomplete_role_policy_cases().items():
             with self.subTest(label=label):
                 inventory, _, findings = _evaluate(
@@ -69,8 +69,13 @@ class AwsPublicEcsS3MutationRuleTests(unittest.TestCase):
                 facts = aws_facts(service)
                 self.assertEqual(facts.internet_facing_load_balancer_addresses, ["aws_lb.public"])
                 self.assertEqual(len(facts.ecs_s3_access_paths), 1)
-                self.assertEqual([finding.rule_id for finding in findings], [])
                 self.assertEqual(facts.ecs_s3_access_paths[0]["access_state"], "unknown")
+                if label.startswith(("unknown", "resolved attachment with unknown")):
+                    # A policy known only after apply fails closed with unknown-input evidence.
+                    self.assertEqual([finding.rule_id for finding in findings], [_RULE_ID])
+                    self.assertIn("unknown_inputs", {item.key for item in findings[0].evidence})
+                else:
+                    self.assertEqual([finding.rule_id for finding in findings], [])
 
     def test_rule_id_is_registered(self) -> None:
         registered = {rule_id for group in AWS_RULE_GROUP_IDS for rule_id in group}

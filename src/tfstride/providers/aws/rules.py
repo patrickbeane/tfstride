@@ -42,6 +42,10 @@ from tfstride.providers.aws.ecs_secret_rules import AwsEcsSecretDeliveryRuleDete
 from tfstride.providers.aws.ecs_sqs_message_disruption_rules import (
     AwsEcsSqsMessageDisruptionRuleDetectors,
 )
+from tfstride.providers.aws.ecs_unknown_task_role_paths import (
+    ECS_PUBLIC_PATH_RULE_SPECS,
+    with_unknown_task_role_policy_fallback,
+)
 from tfstride.providers.aws.edge_protection_rules import AwsEdgeProtectionRuleDetectors
 from tfstride.providers.aws.eks_rules import AwsEksRuleDetectors
 from tfstride.providers.aws.iam_assignment_rules import AwsIamAssignmentRuleDetectors
@@ -369,6 +373,14 @@ def build_aws_rule_contribution(
         ),
         "aws-role-trust-expansion": policy_trust_detectors.detect_trust_expansion,
         "aws-role-trust-missing-narrowing": policy_trust_detectors.detect_unconstrained_trust,
+    }
+    detectors_by_rule_id = {
+        rule_id: (
+            with_unknown_task_role_policy_fallback(detector, ECS_PUBLIC_PATH_RULE_SPECS[rule_id], finding_factory)
+            if rule_id in ECS_PUBLIC_PATH_RULE_SPECS
+            else detector
+        )
+        for rule_id, detector in detectors_by_rule_id.items()
     }
     resolved_metadata_registry = metadata_registry if metadata_registry is not None else default_rule_registry()
     return build_rule_contribution(
