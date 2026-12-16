@@ -20,6 +20,7 @@ from tfstride.providers.azure.arm_control_plane_authorization import (
 from tfstride.providers.azure.arm_scope import (
     assignment_condition_state,
     assignment_field_unknown,
+    assignment_role_id_undecided,
     azure_arm_scope_contains,
     resolve_assignment_scope,
     resource_arm_id,
@@ -137,7 +138,7 @@ def _blob_gaps(
     facts = azure_facts(assignment)
     if (
         grant is None
-        and not assignment_field_unknown(assignment, "role_definition_id")
+        and not assignment_role_id_undecided(assignment)
         and not assignment_field_unknown(assignment, "role_definition_name")
         and is_modeled_arm_builtin_role(facts.role_definition_name, facts.role_definition_id)
     ):

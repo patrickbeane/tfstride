@@ -161,6 +161,21 @@ def assignment_field_unknown(assignment: NormalizedResource, field: str) -> bool
     return any(value.startswith(prefix) for value in azure_facts(assignment).key_vault_authorization_uncertainties)
 
 
+def assignment_role_id_undecided(assignment: NormalizedResource) -> bool:
+    """Whether an unknown ``role_definition_id`` leaves the assigned role undecided.
+
+    ``role_definition_id`` and ``role_definition_name`` conflict on
+    ``azurerm_role_assignment``, and the provider computes whichever one is not set. A
+    known name next to an unknown id therefore means the configuration set the name and
+    the id is derived from it, so the name decides the role. That is the normal shape of
+    every new name-based assignment.
+    """
+    if not assignment_field_unknown(assignment, "role_definition_id"):
+        return False
+    name = azure_facts(assignment).role_definition_name
+    return not (isinstance(name, str) and name.strip()) or assignment_field_unknown(assignment, "role_definition_name")
+
+
 def _scope_type(value: str) -> AzureArmScopeType | None:
     if _MANAGEMENT_GROUP_SCOPE_PATTERN.fullmatch(value):
         return "management_group"

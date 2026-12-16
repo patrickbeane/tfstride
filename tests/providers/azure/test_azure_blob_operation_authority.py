@@ -180,7 +180,25 @@ def test_conditional_alternatives_keep_scope_and_condition_separate() -> None:
     assert result.state == "conditional"
 
 
-@pytest.mark.parametrize("unknown", [{"condition": True}, {"condition_version": True}, {"role_definition_id": True}])
+def test_known_role_name_decides_when_the_computed_role_id_is_unknown() -> None:
+    # azurerm computes role_definition_id from role_definition_name on every new
+    # name-based assignment, so the known name decides the role.
+    inventory = AzureNormalizer().normalize(
+        [_storage_account(), _public(_web_app()), _role_assignment(unknown_values={"role_definition_id": True})]
+    )
+    paths, _ = _current(inventory)
+    assert len(paths) == 1
+    assert len(_findings(inventory)) == 1
+
+
+@pytest.mark.parametrize(
+    "unknown",
+    [
+        {"condition": True},
+        {"condition_version": True},
+        {"role_definition_id": True, "role_definition_name": True},
+    ],
+)
 def test_unknown_assignment_constraints_stay_uncertain(unknown: dict[str, object]) -> None:
     inventory = AzureNormalizer().normalize(
         [_storage_account(), _public(_web_app()), _role_assignment(scope=_SUBSCRIPTION, unknown_values=unknown)]

@@ -8,6 +8,7 @@ from tfstride.models import NormalizedResource, TerraformReferenceProvenance, Te
 from tfstride.providers.azure.arm_scope import (
     assignment_condition_state,
     assignment_field_unknown,
+    assignment_role_id_undecided,
     proven_symbolic_assignment_scope_target,
     resolve_assignment_scope,
     resource_arm_id,
@@ -240,7 +241,7 @@ def blob_data_grant(
     symbolic_role = None
     if role_id is None and assignment_field_unknown(assignment, "role_definition_name"):
         return None, "role is unresolved"
-    if assignment_field_unknown(assignment, "role_definition_id"):
+    if assignment_role_id_undecided(assignment):
         # Exact symbolic role references remain valid first-plan identities.
         symbolic_role = _symbolic_field_target(
             assignment, "role_definition_id", (".id", ".role_definition_resource_id"), context

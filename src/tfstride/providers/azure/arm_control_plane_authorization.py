@@ -13,6 +13,7 @@ from tfstride.providers.azure.arm_control_plane_evidence import (
 from tfstride.providers.azure.arm_scope import assignment_condition_state as assignment_condition_state
 from tfstride.providers.azure.arm_scope import (
     assignment_field_unknown,
+    assignment_role_id_undecided,
     normalize_arm_id,
     resolve_assignment_scope,
     role_assignable_scope_state,
@@ -391,7 +392,7 @@ def _resolve_role(
             return _custom_role_resolution(custom, assignment_arm_scope)
         return _RoleResolution("unknown", "external_or_unresolved", ())
 
-    if assignment_field_unknown(assignment, "role_definition_id"):
+    if assignment_role_id_undecided(assignment):
         return _RoleResolution("unknown", "unresolved", ())
     if role_name is None or assignment_field_unknown(assignment, "role_definition_name"):
         return _RoleResolution("unknown", "unresolved", ())

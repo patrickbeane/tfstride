@@ -629,7 +629,7 @@ class ManagedCryptographicKeyPostureParityTests(unittest.TestCase):
                     "unknown_role",
                     scope="azurerm_key_vault_key.customer.resource_versionless_id",
                     role_definition_id=None,
-                    unknown_values={"role_definition_id": True},
+                    unknown_values={"role_definition_id": True, "role_definition_name": True},
                 ),
             ]
         )

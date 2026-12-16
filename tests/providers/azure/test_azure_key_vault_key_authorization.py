@@ -631,7 +631,8 @@ class AzureKeyVaultKeyAuthorizationTests(unittest.TestCase):
         self.assertEqual(grant["authorization_state"], "unknown")
         self.assertEqual(grant["matched_operations"], [])
 
-    def test_unknown_role_id_cannot_fall_back_to_builtin_role_name(self) -> None:
+    def test_known_role_name_decides_when_the_computed_role_id_is_unknown(self) -> None:
+        # azurerm computes role_definition_id from a configured role_definition_name.
         facts = _key_facts(
             [
                 _vault(rbac_enabled=True),
@@ -640,6 +641,23 @@ class AzureKeyVaultKeyAuthorizationTests(unittest.TestCase):
                     role_id=None,
                     role_name="Key Vault Administrator",
                     unknown_values={"role_definition_id": True},
+                ),
+            ]
+        )
+
+        grant = facts.key_vault_key_authorization_grants[0]
+        self.assertEqual(grant["role_kind"], "built_in")
+        self.assertTrue(grant["matched_operations"])
+
+    def test_unknown_role_id_and_name_stay_unresolved(self) -> None:
+        facts = _key_facts(
+            [
+                _vault(rbac_enabled=True),
+                _key(),
+                _role_assignment(
+                    role_id=None,
+                    role_name=None,
+                    unknown_values={"role_definition_id": True, "role_definition_name": True},
                 ),
             ]
         )

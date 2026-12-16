@@ -284,11 +284,22 @@ class AzureBlobOperationGapTests(unittest.TestCase):
             {(BLOB_TOPOLOGY, _DELETE_CONTAINER, _CONTAINER, "assignment_condition_unresolved")},
         )
 
-    def test_unknown_role_identity_is_not_dismissed_by_a_builtin_display_name(self):
+    def test_known_builtin_name_decides_when_the_computed_role_id_is_unknown(self):
+        # azurerm computes role_definition_id from a configured role_definition_name, so
+        # a modeled ARM-only built-in role is still known not to need Blob DataActions.
         assignment = _role_assignment(
             scope=_STORAGE_ACCOUNT_ID,
             role_name="Storage Account Contributor",
             unknown_values={"role_definition_id": True},
+        )
+        results = collect_blob_operation_gaps(_normalize([_storage_account(), _web_app(), assignment]))
+        self.assertNotIn("role_definition_unavailable", {gap.reason_code for gap in results.records})
+
+    def test_unknown_role_id_without_a_name_is_a_gap(self):
+        assignment = _role_assignment(
+            scope=_STORAGE_ACCOUNT_ID,
+            role_name=None,
+            unknown_values={"role_definition_id": True, "role_definition_name": True},
         )
         results = collect_blob_operation_gaps(_normalize([_storage_account(), _web_app(), assignment]))
         self.assertEqual({gap.reason_code for gap in results.records}, {"role_definition_unavailable"})

@@ -8,6 +8,7 @@ from typing import Literal
 
 from tfstride.models import NormalizedResource
 from tfstride.providers.azure.arm_control_plane_authorization import azure_arm_scope_contains
+from tfstride.providers.azure.arm_scope import assignment_role_id_undecided
 from tfstride.providers.azure.key_vault_evidence import (
     AzureKeyVaultAuthorizationGrant,
     AzureKeyVaultAuthorizationModel,
@@ -869,7 +870,7 @@ def _resolve_role(
             return _custom_role_resolution(custom, assignment_arm_scope)
         return _RoleResolution("unknown", "external_or_unresolved", ())
 
-    if _assignment_field_unknown(assignment, "role_definition_id"):
+    if assignment_role_id_undecided(assignment):
         return _RoleResolution("unknown", "unresolved", ())
     if role_name is None or _assignment_field_unknown(
         assignment,
