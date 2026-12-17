@@ -42,6 +42,7 @@ from tfstride.providers.azure.resource_types import (
     AZURE_APP_SERVICE_RESOURCE_TYPES,
     AzureResourceType,
 )
+from tfstride.providers.azure.role_assignment_unknowns import role_assignment_unknown_inputs
 from tfstride.providers.coercion import dedupe, dedupe_strings
 
 _DELETE_DIAGNOSTIC_SETTING: Literal["Microsoft.Insights/DiagnosticSettings/Delete"] = (
@@ -78,6 +79,22 @@ class _DiagnosticSettingTarget:
     arm_id: str
     monitored_resource: NormalizedResource
     monitored_resource_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class UndecidedDiagnosticSettingPath:
+    """A path whose only open link is a role assignment input known after apply."""
+
+    workload_address: str
+    identity_address: str
+    diagnostic_setting_address: str
+    monitored_resource_address: str
+    role_assignment_address: str
+    unknown_inputs: tuple[str, ...]
+
+
+# Reasons an assignment may still grant the action once its unknown inputs are known.
+_UNDECIDED_AUTHORITY_REASONS = frozenset({"assignment_scope_unresolved", "role_actions_unresolved"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,12 +163,35 @@ def current_app_service_diagnostic_setting_audit_telemetry_disruption_paths(
     return paths
 
 
+def undecided_app_service_diagnostic_setting_paths(
+    workload: NormalizedResource,
+    resources: Sequence[NormalizedResource],
+    context: AzureDecorationContext,
+) -> list[UndecidedDiagnosticSettingPath]:
+    """Paths for one workload that hold except for a role assignment input known after apply."""
+
+    if workload.resource_type not in AZURE_APP_SERVICE_RESOURCE_TYPES:
+        return []
+    targets, _uncertainties = _diagnostic_setting_targets(resources)
+    undecided: list[UndecidedDiagnosticSettingPath] = []
+    _app_service_diagnostic_setting_paths(
+        workload,
+        targets,
+        tuple(resource for resource in resources if resource.resource_type == AzureResourceType.ROLE_ASSIGNMENT),
+        tuple(resource for resource in resources if resource.resource_type == AzureResourceType.MANAGEMENT_LOCK),
+        context,
+        undecided,
+    )
+    return undecided
+
+
 def _app_service_diagnostic_setting_paths(
     workload: NormalizedResource,
     targets: Sequence[_DiagnosticSettingTarget],
     assignments: Sequence[NormalizedResource],
     locks: Sequence[NormalizedResource],
     context: AzureDecorationContext,
+    undecided: list[UndecidedDiagnosticSettingPath] | None = None,
 ) -> tuple[list[AzureAppServiceDiagnosticSettingAuditTelemetryDisruptionPath], list[str]]:
     identities, identity_uncertainties = workload_managed_identities(workload, context)
     uncertainties = [
@@ -180,7 +220,7 @@ def _app_service_diagnostic_setting_paths(
 
         for identity in runtime_identities:
             grants: list[AzureArmControlPlaneGrant] = []
-            authorization_incomplete = False
+            undecided_assignments: list[tuple[NormalizedResource, list[str]]] = []
             for assignment in assignments:
                 result = model_arm_control_plane_action_authority(
                     assignment,
@@ -190,17 +230,31 @@ def _app_service_diagnostic_setting_paths(
                     requested_actions=(_DELETE_DIAGNOSTIC_SETTING,),
                 )
                 if result.state == "unknown":
-                    authorization_incomplete = True
                     _record_authorization_uncertainties(
                         workload,
                         target,
                         result,
                         uncertainties,
                     )
+                    unknown_inputs = role_assignment_unknown_inputs(assignment)
+                    if result.reason_code in _UNDECIDED_AUTHORITY_REASONS and unknown_inputs:
+                        undecided_assignments.append((assignment, unknown_inputs))
                 if result.grant is not None:
                     grants.append(result.grant)
-            if authorization_incomplete:
-                continue
+            # Role assignments only add allow authority (deny assignments are not
+            # modeled), so an undecided assignment never withdraws an established grant.
+            if not grants and undecided is not None:
+                undecided.extend(
+                    UndecidedDiagnosticSettingPath(
+                        workload_address=workload.address,
+                        identity_address=identity.resource.address,
+                        diagnostic_setting_address=target.resource.address,
+                        monitored_resource_address=target.monitored_resource.address,
+                        role_assignment_address=assignment.address,
+                        unknown_inputs=tuple(unknown_inputs),
+                    )
+                    for assignment, unknown_inputs in undecided_assignments
+                )
 
             for grant in grants:
                 path = _disruption_path(

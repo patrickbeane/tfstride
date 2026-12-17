@@ -404,15 +404,16 @@ class AzureAppServiceDiagnosticSettingAuditTelemetryDisruptionPathTests(unittest
             [],
         )
 
-    def test_unknown_candidate_assignment_suppresses_otherwise_valid_allow(self) -> None:
+    def test_unknown_candidate_assignment_does_not_withdraw_an_established_allow(self) -> None:
+        # Role assignments only add allow authority and deny assignments are not
+        # modeled, so an undecided assignment cannot remove a proven grant.
         unresolved = _azure_assignment(
             unknown_values={"condition_version": True},
             name="unresolved",
         )
-        self.assertEqual(
-            _workload_paths([*_valid_resources(), unresolved]),
-            [],
-        )
+        paths = _workload_paths([*_valid_resources(), unresolved])
+        self.assertEqual(len(_workload_paths(_valid_resources())), 1)
+        self.assertEqual(paths, _workload_paths(_valid_resources()))
 
     def test_audit_relevance_requires_resolved_enabled_category_or_group(self) -> None:
         audit_category = _azure_diagnostic_setting(enabled_log=[{"category": "AppServiceAuditLogs"}])

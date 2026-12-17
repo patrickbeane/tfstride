@@ -11,17 +11,20 @@ from tfstride.analysis.finding_helpers import (
     evidence_item,
 )
 from tfstride.analysis.rule_definitions import RuleEvaluationContext
+from tfstride.analysis.undecided import fail_closed_or_undecided, unknown_input_evidence
 from tfstride.models import Finding, NormalizedResource
-from tfstride.providers.azure.app_service_ingress_helpers import app_service_ingress
+from tfstride.providers.azure.app_service_ingress_helpers import AppServiceIngress, app_service_ingress
 from tfstride.providers.azure.audit_telemetry_disruption_evidence import (
     AzureAppServiceDiagnosticSettingAuditTelemetryDisruptionPath,
 )
 from tfstride.providers.azure.resource_decoration.app_service_diagnostic_setting_audit_telemetry_disruption_paths import (
     current_app_service_diagnostic_setting_audit_telemetry_disruption_paths,
+    undecided_app_service_diagnostic_setting_paths,
 )
 from tfstride.providers.azure.resource_facts import azure_facts
 from tfstride.providers.azure.resource_index import AzureDecorationContext, AzureResourceIndexBuilder
 from tfstride.providers.azure.resource_types import AZURE_APP_SERVICE_RESOURCE_TYPES, AzureResourceType
+from tfstride.providers.coercion import dedupe_strings
 
 _DELETE_DIAGNOSTIC_SETTING = "Microsoft.Insights/DiagnosticSettings/Delete"
 _DIAGNOSTIC_SETTING_MARKER = "/providers/Microsoft.Insights/diagnosticSettings/"
@@ -88,6 +91,9 @@ class AzureAppServiceDiagnosticSettingDisruptionRuleDetectors:
                 seen_keys.add(key)
                 paths.append(current_path)
             if not paths:
+                finding = self._undecided_disruption_finding(context, rule_id, app, ingress, decoration_context)
+                if finding is not None:
+                    findings.append(finding)
                 continue
 
             diagnostic_addresses = _path_string_values(paths, "diagnostic_setting_address")
@@ -137,6 +143,75 @@ class AzureAppServiceDiagnosticSettingDisruptionRuleDetectors:
                 )
             )
         return findings
+
+    def _undecided_disruption_finding(
+        self,
+        context: RuleEvaluationContext,
+        rule_id: str,
+        app: NormalizedResource,
+        ingress: AppServiceIngress,
+        decoration_context: AzureDecorationContext,
+    ) -> Finding | None:
+        """Apply the unknown-input policy when no established path exists for the app."""
+        undecided = undecided_app_service_diagnostic_setting_paths(
+            app, list(context.inventory.resources), decoration_context
+        )
+        if not undecided:
+            return None
+        diagnostic_addresses = dedupe_strings(path.diagnostic_setting_address for path in undecided)
+        unknown_inputs = dedupe_strings(value for path in undecided for value in path.unknown_inputs)
+        severity_reasoning = build_severity_reasoning(
+            internet_exposure=True,
+            privilege_breadth=2,
+            data_sensitivity=2,
+            lateral_movement=1,
+            blast_radius=2 if len(diagnostic_addresses) > 1 else 1,
+        )
+        finding = self._finding_factory.build(
+            rule_id=rule_id,
+            severity=severity_reasoning.severity,
+            affected_resources=dedupe_addresses(
+                [
+                    app.address,
+                    *(path.identity_address for path in undecided if path.identity_address != app.address),
+                    *diagnostic_addresses,
+                    *(path.monitored_resource_address for path in undecided),
+                    *(path.role_assignment_address for path in undecided),
+                ]
+            ),
+            trust_boundary_id=None,
+            rationale=_undecided_rationale(app, len(diagnostic_addresses)),
+            evidence=collect_evidence(
+                *ingress.evidence,
+                evidence_item(
+                    "possible_diagnostic_setting_disruption_paths",
+                    [
+                        f"identity={path.identity_address}; diagnostic_setting={path.diagnostic_setting_address}; "
+                        f"monitored_resource={path.monitored_resource_address}; "
+                        f"role_assignment={path.role_assignment_address}; authorization_state=unknown"
+                        for path in undecided
+                    ],
+                ),
+                unknown_input_evidence(unknown_inputs),
+            ),
+            severity_reasoning=severity_reasoning,
+        )
+        return fail_closed_or_undecided(
+            context,
+            rule_id=rule_id,
+            worst_case=severity_reasoning,
+            affected_resources=finding.affected_resources,
+            unknown_inputs=unknown_inputs,
+            build_finding=lambda: finding,
+        )
+
+
+def _undecided_rationale(app: NormalizedResource, count: int) -> str:
+    return (
+        f"{app.display_name} is reachable from the internet, and a role assignment for its managed identity has a "
+        "role or scope that is only known after apply. In the worst case it allows deleting "
+        f"{count} audit diagnostic setting(s) in this plan, so the path is reported until the value is known."
+    )
 
 
 def _current_diagnostic_setting_path(
