@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, cast
+from typing import cast
 
 from tfstride.analysis.finding_factory import FindingFactory
 from tfstride.analysis.finding_helpers import (
@@ -18,6 +18,7 @@ from tfstride.providers.gcp.audit_telemetry_disruption_evidence import (
     GcpCloudRunLoggingSinkAuditTelemetryDisruptionPath,
 )
 from tfstride.providers.gcp.cloud_run_public_invocation import (
+    CloudRunPublicInvokerBinding,
     cloud_run_public_exposure_configuration,
     cloud_run_public_invoker_evidence,
     current_cloud_run_public_exposure_reasons,
@@ -207,7 +208,7 @@ class GcpCloudRunLoggingSinkDisruptionRuleDetectors:
         workload: NormalizedResource,
         decoration_context: GcpDecorationContext,
         *,
-        public_invokers: Sequence[Mapping[str, Any]],
+        public_invokers: Sequence[CloudRunPublicInvokerBinding],
         invoker_sources: Sequence[str],
         invoker_inputs: Sequence[str],
     ) -> Finding | None:
