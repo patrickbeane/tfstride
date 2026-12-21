@@ -4,10 +4,11 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from tfstride.models import NormalizedResource, TerraformReferenceResolutionState
+from tfstride.models import NormalizedResource, ResourceInventory, TerraformReferenceResolutionState
 from tfstride.providers.gcp.constants import PUBLIC_GCP_IAM_MEMBERS
 from tfstride.providers.gcp.resource_facts import gcp_facts
-from tfstride.providers.gcp.resource_utils import binding_members
+from tfstride.providers.gcp.resource_types import GcpResourceType
+from tfstride.providers.gcp.resource_utils import binding_members, service_account_member
 
 GCP_PUBSUB_DATA_ACCESS_ROLES = frozenset(
     {
@@ -370,6 +371,20 @@ def in_plan_service_account_members(resource: NormalizedResource, attribute: str
         ):
             return tuple(dict.fromkeys(f"serviceAccount:{target.address}" for target in targets))
     return ()
+
+
+def member_identities(member: str, inventory: ResourceInventory) -> set[str]:
+    """A member string plus the email identity of an in-plan service-account placeholder."""
+    identities = {member}
+    prefix = "serviceAccount:"
+    if member.startswith(prefix):
+        account = inventory.get_by_address(member.removeprefix(prefix))
+        if account is not None and account.resource_type == GcpResourceType.SERVICE_ACCOUNT:
+            email = gcp_facts(account).service_account_email
+            identity = service_account_member(email) if email else None
+            if identity:
+                identities.add(identity)
+    return identities
 
 
 @dataclass(frozen=True, slots=True)

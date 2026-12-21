@@ -29,11 +29,10 @@ from tfstride.providers.gcp.custom_roles import (
     build_gcp_custom_role_index,
     custom_role_allows_data_store_access,
 )
-from tfstride.providers.gcp.iam_access import scoped_unknown_bindings
+from tfstride.providers.gcp.iam_access import member_identities, scoped_unknown_bindings
 from tfstride.providers.gcp.resource_facts import gcp_facts
 from tfstride.providers.gcp.resource_index import build_gcp_network_reference_view
-from tfstride.providers.gcp.resource_types import GcpResourceType
-from tfstride.providers.gcp.resource_utils import binding_members, service_account_member
+from tfstride.providers.gcp.resource_utils import binding_members
 
 
 @dataclass(frozen=True, slots=True)
@@ -368,7 +367,7 @@ def _gcp_unknown_iam_access_inputs(
     def members_match(members: Sequence[str], members_unknown: bool) -> bool:
         if members_unknown:
             return True
-        return any(_member_identities(member, inventory) & workload_members for member in members)
+        return any(member_identities(member, inventory) & workload_members for member in members)
 
     inputs: list[str] = []
     for binding in gcp_facts(data_store).unknown_bindings:
@@ -388,31 +387,17 @@ def _gcp_unknown_iam_access_inputs(
             inputs.extend([*unknown.inputs, *extra])
         for role, member in _project_iam_binding_members(project_iam_resource):
             unknown_permissions = custom_role_unknown_permissions_input(role, custom_roles)
-            if unknown_permissions and _member_identities(member, inventory) & workload_members:
+            if unknown_permissions and member_identities(member, inventory) & workload_members:
                 inputs.append(unknown_permissions)
 
     for binding in gcp_facts(data_store).bindings:
         role = str(binding.get("role") or "")
         unknown_permissions = custom_role_unknown_permissions_input(role, custom_roles)
         if unknown_permissions and any(
-            _member_identities(member, inventory) & workload_members for member in binding_members(binding)
+            member_identities(member, inventory) & workload_members for member in binding_members(binding)
         ):
             inputs.append(unknown_permissions)
     return dedupe(inputs)
-
-
-def _member_identities(member: str, inventory: ResourceInventory) -> set[str]:
-    """A member string plus the email identity of an in-plan service-account placeholder."""
-    identities = {member}
-    prefix = "serviceAccount:"
-    if member.startswith(prefix):
-        account = inventory.get_by_address(member.removeprefix(prefix))
-        if account is not None and account.resource_type == GcpResourceType.SERVICE_ACCOUNT:
-            email = gcp_facts(account).service_account_email
-            identity = service_account_member(email) if email else None
-            if identity:
-                identities.add(identity)
-    return identities
 
 
 def _project_iam_binding_members(resource: NormalizedResource) -> list[tuple[str, str]]:

@@ -33,6 +33,7 @@ from tfstride.providers.gcp.audit_telemetry_disruption_evidence import (
     GcpLoggingSinkUserManagedDeletionConstraintEvidence,
 )
 from tfstride.providers.gcp.custom_role_index import GcpCustomRoleIndex, build_gcp_custom_role_index
+from tfstride.providers.gcp.iam_access import scoped_unknown_bindings
 from tfstride.providers.gcp.iam_reference_utils import (
     normalize_gcp_project,
 )
@@ -122,6 +123,21 @@ class _LoggingSinkTarget:
 
 
 @dataclass(frozen=True, slots=True)
+class UndecidedLoggingSinkPath:
+    """A sink path whose only open link is a project IAM binding known after apply.
+
+    ``possible_members`` is empty when the members are wholly unknown, otherwise the
+    known members or in-plan service-account placeholders the binding may grant.
+    """
+
+    workload_address: str
+    logging_sink_address: str
+    iam_resource_address: str
+    possible_members: tuple[str, ...]
+    unknown_inputs: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class _IamManager:
     source_address: str
     project: str
@@ -191,6 +207,30 @@ def current_cloud_run_logging_sink_audit_telemetry_disruption_paths(
     return paths
 
 
+def undecided_cloud_run_logging_sink_paths(
+    workload: NormalizedResource,
+    resources: Sequence[NormalizedResource],
+    context: GcpDecorationContext,
+) -> list[UndecidedLoggingSinkPath]:
+    """Sink paths for one workload that hold except for a project IAM binding known after apply."""
+
+    if workload.resource_type not in GCP_CLOUD_RUN_RESOURCE_TYPES:
+        return []
+    targets, _uncertainties = _logging_sink_targets(resources)
+    undecided: list[UndecidedLoggingSinkPath] = []
+    _cloud_run_logging_sink_audit_telemetry_disruption_paths(
+        workload,
+        targets,
+        _iam_resources(resources),
+        _iam_deny_policies(resources),
+        context,
+        build_gcp_custom_role_index(resources),
+        _project_organizations(resources),
+        undecided,
+    )
+    return undecided
+
+
 def _cloud_run_logging_sink_audit_telemetry_disruption_paths(
     workload: NormalizedResource,
     targets: Sequence[_LoggingSinkTarget],
@@ -199,6 +239,7 @@ def _cloud_run_logging_sink_audit_telemetry_disruption_paths(
     context: GcpDecorationContext,
     custom_roles: GcpCustomRoleIndex,
     project_organizations: Mapping[str, str],
+    undecided: list[UndecidedLoggingSinkPath] | None = None,
 ) -> tuple[list[GcpCloudRunLoggingSinkAuditTelemetryDisruptionPath], list[str]]:
     del context
     workload_facts = gcp_facts(workload)
@@ -291,6 +332,21 @@ def _cloud_run_logging_sink_audit_telemetry_disruption_paths(
                     f"{target.resource.address}"
                 )
                 continue
+
+            if undecided is not None and not ambiguous_project:
+                undecided.extend(
+                    UndecidedLoggingSinkPath(
+                        workload_address=workload.address,
+                        logging_sink_address=target.resource.address,
+                        iam_resource_address=iam_resource.address,
+                        possible_members=binding.members,
+                        unknown_inputs=binding.inputs,
+                    )
+                    for binding in scoped_unknown_bindings(iam_resource)
+                    # A known role must still allow deleting the sink.
+                    if binding.role is None
+                    or _role_evidence(binding.role, target.project, custom_roles, project_organizations)[0] is not None
+                )
 
             for binding in iam_bindings(iam_resource):
                 source = iam_resource.address

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import cast
+from typing import Any, cast
 
 from tfstride.analysis.finding_factory import FindingFactory
 from tfstride.analysis.finding_helpers import (
@@ -11,7 +11,9 @@ from tfstride.analysis.finding_helpers import (
     evidence_item,
 )
 from tfstride.analysis.rule_definitions import RuleEvaluationContext
+from tfstride.analysis.undecided import fail_closed_or_undecided, unknown_input_evidence
 from tfstride.models import BoundaryType, Finding, NormalizedResource
+from tfstride.providers.coercion import dedupe_strings
 from tfstride.providers.gcp.audit_telemetry_disruption_evidence import (
     GcpCloudRunLoggingSinkAuditTelemetryDisruptionPath,
 )
@@ -21,14 +23,21 @@ from tfstride.providers.gcp.cloud_run_public_invocation import (
     current_cloud_run_public_exposure_reasons,
     current_cloud_run_public_invokers,
 )
+from tfstride.providers.gcp.iam_access import member_identities
 from tfstride.providers.gcp.resource_decoration.cloud_run_logging_sink_audit_telemetry_disruption_paths import (
     current_cloud_run_logging_sink_audit_telemetry_disruption_paths,
+    undecided_cloud_run_logging_sink_paths,
 )
 from tfstride.providers.gcp.resource_facts import gcp_facts
 from tfstride.providers.gcp.resource_index import GcpDecorationContext, GcpResourceIndexBuilder
 from tfstride.providers.gcp.resource_types import GCP_CLOUD_RUN_RESOURCE_TYPES, GcpResourceType
+from tfstride.providers.gcp.serverless_rules import unknown_public_invoker_inputs
 
 _DELETE_SINK = "logging.sinks.delete"
+_UNKNOWN_INVOKER_RATIONALE = (
+    " Whether the service is publicly invocable depends on an invoker binding that is only known after apply, "
+    "so the path is reported until the value is known."
+)
 # These fields identify the stable workload -> exact sink authorization
 # relationship. The current model path remains authoritative for destination,
 # filter/relevance, lifecycle, custom-role, and other descriptive evidence.
@@ -79,7 +88,10 @@ class GcpCloudRunLoggingSinkDisruptionRuleDetectors:
         for workload in context.inventory.by_type(*GCP_CLOUD_RUN_RESOURCE_TYPES):
             public_invokers = current_cloud_run_public_invokers(workload, resources)
             invoker_iam_check_disabled = gcp_facts(workload).cloud_run_invoker_iam_disabled is True
-            if not workload.public_access_configured or (not public_invokers and not invoker_iam_check_disabled):
+            known_public = workload.public_access_configured and bool(public_invokers or invoker_iam_check_disabled)
+            # With ingress public, an invoker binding known only after apply may make it public.
+            invoker_sources, invoker_inputs = ([], []) if known_public else unknown_public_invoker_inputs(workload)
+            if not known_public and not invoker_inputs:
                 continue
 
             paths: list[GcpCloudRunLoggingSinkAuditTelemetryDisruptionPath] = []
@@ -99,6 +111,17 @@ class GcpCloudRunLoggingSinkDisruptionRuleDetectors:
                 seen_keys.add(key)
                 paths.append(current_path)
             if not paths:
+                finding = self._undecided_grant_finding(
+                    context,
+                    rule_id,
+                    workload,
+                    decoration_context,
+                    public_invokers=public_invokers,
+                    invoker_sources=invoker_sources,
+                    invoker_inputs=invoker_inputs,
+                )
+                if finding is not None:
+                    findings.append(finding)
                 continue
 
             sink_addresses = _path_string_values(paths, "logging_sink_address")
@@ -113,55 +136,151 @@ class GcpCloudRunLoggingSinkDisruptionRuleDetectors:
                 blast_radius=2 if has_project_scope or len(sink_addresses) > 1 else 1,
             )
             boundary = context.boundary_index.get((BoundaryType.INTERNET_TO_SERVICE, "internet", workload.address))
-            findings.append(
-                self._finding_factory.build(
+            finding = self._finding_factory.build(
+                rule_id=rule_id,
+                severity=severity_reasoning.severity,
+                affected_resources=dedupe_addresses(
+                    [
+                        workload.address,
+                        *public_source_addresses,
+                        *invoker_sources,
+                        *sink_addresses,
+                        *iam_source_addresses,
+                    ]
+                ),
+                trust_boundary_id=boundary.identifier if boundary else None,
+                rationale=_rationale(workload, paths) + (_UNKNOWN_INVOKER_RATIONALE if invoker_inputs else ""),
+                evidence=collect_evidence(
+                    evidence_item(
+                        "public_invoker_bindings",
+                        cloud_run_public_invoker_evidence(public_invokers),
+                    ),
+                    evidence_item(
+                        "public_exposure_reasons",
+                        current_cloud_run_public_exposure_reasons(
+                            workload,
+                            public_invokers,
+                            invoker_iam_check_disabled=invoker_iam_check_disabled,
+                        ),
+                    ),
+                    evidence_item(
+                        "public_exposure_configuration",
+                        cloud_run_public_exposure_configuration(workload),
+                    ),
+                    evidence_item("runtime_identity", _runtime_identity_evidence(paths)),
+                    evidence_item(
+                        "logging_sink_audit_telemetry_disruption_paths",
+                        _path_evidence(paths),
+                    ),
+                    evidence_item("logging_sink_lifecycle_evidence", _lifecycle_evidence(paths)),
+                    evidence_item("logging_sink_deletion_constraint_evidence", _constraint_evidence(paths)),
+                    evidence_item(
+                        "logging_sink_audit_telemetry_relevance_evidence",
+                        _relevance_evidence(paths),
+                    ),
+                    evidence_item("logging_sink_outcome_evidence", _outcome_evidence(paths)),
+                    evidence_item("assessment_scope", _assessment_scope()),
+                    unknown_input_evidence(invoker_inputs),
+                ),
+                severity_reasoning=severity_reasoning,
+            )
+            decided = (
+                finding
+                if not invoker_inputs
+                else fail_closed_or_undecided(
+                    context,
                     rule_id=rule_id,
-                    severity=severity_reasoning.severity,
-                    affected_resources=dedupe_addresses(
-                        [
-                            workload.address,
-                            *public_source_addresses,
-                            *sink_addresses,
-                            *iam_source_addresses,
-                        ]
-                    ),
-                    trust_boundary_id=boundary.identifier if boundary else None,
-                    rationale=_rationale(workload, paths),
-                    evidence=collect_evidence(
-                        evidence_item(
-                            "public_invoker_bindings",
-                            cloud_run_public_invoker_evidence(public_invokers),
-                        ),
-                        evidence_item(
-                            "public_exposure_reasons",
-                            current_cloud_run_public_exposure_reasons(
-                                workload,
-                                public_invokers,
-                                invoker_iam_check_disabled=invoker_iam_check_disabled,
-                            ),
-                        ),
-                        evidence_item(
-                            "public_exposure_configuration",
-                            cloud_run_public_exposure_configuration(workload),
-                        ),
-                        evidence_item("runtime_identity", _runtime_identity_evidence(paths)),
-                        evidence_item(
-                            "logging_sink_audit_telemetry_disruption_paths",
-                            _path_evidence(paths),
-                        ),
-                        evidence_item("logging_sink_lifecycle_evidence", _lifecycle_evidence(paths)),
-                        evidence_item("logging_sink_deletion_constraint_evidence", _constraint_evidence(paths)),
-                        evidence_item(
-                            "logging_sink_audit_telemetry_relevance_evidence",
-                            _relevance_evidence(paths),
-                        ),
-                        evidence_item("logging_sink_outcome_evidence", _outcome_evidence(paths)),
-                        evidence_item("assessment_scope", _assessment_scope()),
-                    ),
-                    severity_reasoning=severity_reasoning,
+                    worst_case=severity_reasoning,
+                    affected_resources=finding.affected_resources,
+                    unknown_inputs=invoker_inputs,
+                    build_finding=lambda finding=finding: finding,
                 )
             )
+            if decided is not None:
+                findings.append(decided)
         return findings
+
+    def _undecided_grant_finding(
+        self,
+        context: RuleEvaluationContext,
+        rule_id: str,
+        workload: NormalizedResource,
+        decoration_context: GcpDecorationContext,
+        *,
+        public_invokers: Sequence[Mapping[str, Any]],
+        invoker_sources: Sequence[str],
+        invoker_inputs: Sequence[str],
+    ) -> Finding | None:
+        """Apply the unknown-input policy when no sink path is established for the workload."""
+        member = gcp_facts(workload).service_account_member
+        if not member:
+            return None
+        undecided = [
+            path
+            for path in undecided_cloud_run_logging_sink_paths(
+                workload, list(context.inventory.resources), decoration_context
+            )
+            # Unknown members may include the workload; known ones must match it.
+            if not path.possible_members
+            or any(member in member_identities(value, context.inventory) for value in path.possible_members)
+        ]
+        if not undecided:
+            return None
+        sink_addresses = dedupe_strings(path.logging_sink_address for path in undecided)
+        unknown_inputs = dedupe_strings(
+            [*invoker_inputs, *(value for path in undecided for value in path.unknown_inputs)]
+        )
+        # An unknown project grant is worst-case project scoped.
+        severity_reasoning = build_severity_reasoning(
+            internet_exposure=True,
+            privilege_breadth=2,
+            data_sensitivity=2,
+            lateral_movement=1,
+            blast_radius=2,
+        )
+        boundary = context.boundary_index.get((BoundaryType.INTERNET_TO_SERVICE, "internet", workload.address))
+        finding = self._finding_factory.build(
+            rule_id=rule_id,
+            severity=severity_reasoning.severity,
+            affected_resources=dedupe_addresses(
+                [
+                    workload.address,
+                    *sorted({binding["source"] for binding in public_invokers}),
+                    *invoker_sources,
+                    *sink_addresses,
+                    *(path.iam_resource_address for path in undecided),
+                ]
+            ),
+            trust_boundary_id=boundary.identifier if boundary else None,
+            rationale=(
+                f"{workload.display_name} may be reachable from the internet, and a project IAM grant that could let "
+                f"its service account delete {len(sink_addresses)} audit logging sink(s) in this plan is only known "
+                "after apply. In the worst case the grant allows logging.sinks.delete, so the path is reported "
+                "until the value is known."
+            ),
+            evidence=collect_evidence(
+                evidence_item("public_invoker_bindings", cloud_run_public_invoker_evidence(public_invokers)),
+                evidence_item("public_exposure_configuration", cloud_run_public_exposure_configuration(workload)),
+                evidence_item(
+                    "possible_logging_sink_disruption_paths",
+                    [
+                        f"logging_sink={path.logging_sink_address}; iam_resource={path.iam_resource_address}; "
+                        f"service_account_member={member}; authorization_state=unknown"
+                        for path in undecided
+                    ],
+                ),
+                unknown_input_evidence(unknown_inputs),
+            ),
+            severity_reasoning=severity_reasoning,
+        )
+        return fail_closed_or_undecided(
+            context,
+            rule_id=rule_id,
+            worst_case=severity_reasoning,
+            affected_resources=finding.affected_resources,
+            unknown_inputs=unknown_inputs,
+            build_finding=lambda: finding,
+        )
 
 
 def _current_logging_sink_path(
