@@ -52,6 +52,9 @@ Coverage so far:
 | `azure-managed-identity-broad-rbac`, `azure-public-workload-sensitive-resource-access` | role assignment `principal_id` that names no identity in the plan | Observe |
 | `azure-key-vault-privileged-access` | vault-scoped assignment role | Fail closed |
 | `azure-key-vault-privileged-access` | assignment `scope` | Observe |
+| All 19 `aws-public-ecs-*` path rules | the task role's identity policies | Fail closed (worst case is always high) |
+| `azure-public-app-service-diagnostic-setting-disruption` | role assignment `scope` / role | Fail closed |
+| `gcp-public-cloud-run-logging-sink-disruption` | project IAM binding `member` / `role`, invoker binding when ingress is public | Fail closed |
 
 An Azure role or scope counts as unknown only when neither the name nor the id (or an in-plan custom role definition) is known after symbolic resolution. An unknown role is evaluated as a broad built-in role, and an unknown scope as the subscription or a sensitive resource. When the unknown value decides *which* resource a finding is about, there is nothing to report against, so the rule observes instead: an unresolved principal for the per-identity rules, or an unknown scope for the per-vault rule. A `principal_id` that references an identity in the plan (`azurerm_user_assigned_identity.x.principal_id`, or a workload's `identity[0].principal_id`) resolves symbolically and is evaluated normally, even though both principal ids are only known after apply.
 
