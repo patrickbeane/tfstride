@@ -72,6 +72,14 @@ def unknown_input_evidence(unknown_inputs: Iterable[str]) -> EvidenceItem | None
     return evidence_item(UNKNOWN_INPUTS_EVIDENCE_KEY, sorted(set(unknown_inputs)))
 
 
+def finding_unknown_inputs(finding: Finding) -> tuple[str, ...]:
+    """The unknown inputs a fail-closed finding was reported for, or () for a decided one."""
+    for item in finding.evidence:
+        if item.key == UNKNOWN_INPUTS_EVIDENCE_KEY:
+            return tuple(item.values)
+    return ()
+
+
 def fail_closed_or_undecided(
     context: RuleEvaluationContext,
     *,
