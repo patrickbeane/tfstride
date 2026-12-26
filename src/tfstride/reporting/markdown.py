@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from tfstride.models import AnalysisResult, Finding, Severity
 from tfstride.reporting.operation_gaps import render_operation_gaps
 from tfstride.reporting.resource_sensitivity import RESOURCE_SENSITIVITY_EXPLANATION
+from tfstride.reporting.worst_case_findings import (
+    WorstCaseFindingGroup,
+    order_with_worst_case_groups,
+    worst_case_summary,
+)
 
 _PROVIDER_DISPLAY_NAMES = {
     "aws": "AWS",
@@ -58,6 +63,13 @@ def render_markdown(result: AnalysisResult) -> str:
             f"- Low severity findings: `{len(findings_by_severity[Severity.LOW])}`",
         ]
     )
+    worst_case_count, worst_case_inputs = worst_case_summary(result.findings)
+    if worst_case_count:
+        lines.append(
+            f"- Reported at worst case: `{worst_case_count}` "
+            f"(waiting on {_count_label(len(worst_case_inputs), 'value')} only known after apply: "
+            f"{_code_list(worst_case_inputs)})"
+        )
     if filter_summary and (suppressed_count or baselined_count):
         lines.extend(
             [
@@ -109,7 +121,11 @@ def render_markdown(result: AnalysisResult) -> str:
             lines.append("No findings in this severity band.")
             lines.append("")
             continue
-        for finding in severity_findings:
+        for entry in order_with_worst_case_groups(severity_findings):
+            if isinstance(entry, WorstCaseFindingGroup):
+                lines.extend(_render_worst_case_group(entry))
+                continue
+            finding = entry
             lines.extend(
                 [
                     f"#### {finding.title}",
@@ -165,6 +181,48 @@ def render_markdown(result: AnalysisResult) -> str:
         lines.append("- No additional limitations were recorded.")
     lines.append("")
     return "\n".join(lines)
+
+
+def _render_worst_case_group(group: WorstCaseFindingGroup) -> list[str]:
+    lines = [
+        f"#### {len(group.findings)} findings depend on {_count_label(len(group.unknown_inputs), 'value')} "
+        "only known after apply",
+        "",
+        f"- Unknown inputs: {_code_list(group.unknown_inputs)}",
+        (
+            "- Why these are reported: each finding is scored at the severity its worst case would have, "
+            "because the inputs above are only known after apply. Make them known at plan time, or rerun "
+            "after apply; findings that do not hold will no longer be reported."
+        ),
+    ]
+    if group.common_resources:
+        lines.append(f"- Common resources: {_code_list(group.common_resources)}")
+    if group.common_trust_boundary:
+        lines.append(f"- Trust boundary: `{group.common_trust_boundary}`")
+    common_evidence = group.common_evidence
+    if common_evidence:
+        lines.append("- Shared evidence:")
+        lines.extend(f"  - {item.key.replace('_', ' ')}: {'; '.join(item.values)}" for item in common_evidence)
+    lines.append("- Findings:")
+    for finding in group.findings:
+        lines.append(f"  - **{finding.title}** (`{finding.rule_id}`, {finding.category.value})")
+        specific_resources = group.specific_resources(finding)
+        specific_evidence = group.specific_evidence(finding)
+        # Skip the resource line when an evidence item already lists exactly those resources.
+        if specific_resources and all(item.values != specific_resources for item in specific_evidence):
+            lines.append(f"    - Resources: {_code_list(specific_resources)}")
+        lines.extend(f"    - {item.key.replace('_', ' ')}: {'; '.join(item.values)}" for item in specific_evidence)
+        lines.append(f"    - Recommended mitigation: {finding.recommended_mitigation}")
+    lines.append("")
+    return lines
+
+
+def _count_label(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def _code_list(values: Sequence[str]) -> str:
+    return ", ".join(f"`{value}`" for value in values)
 
 
 def _group_findings_by_severity(result: AnalysisResult) -> dict[Severity, list[Finding]]:

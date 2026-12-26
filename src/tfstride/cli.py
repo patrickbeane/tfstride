@@ -16,6 +16,7 @@ from tfstride.providers.registry import ProviderRegistryError
 from tfstride.reporting.json_report import render_json
 from tfstride.reporting.markdown import render_markdown
 from tfstride.reporting.sarif import render_sarif
+from tfstride.reporting.worst_case_findings import worst_case_summary
 
 INPUT_ERROR_EXIT_CODE = 2
 POLICY_VIOLATION_EXIT_CODE = 3
@@ -217,6 +218,14 @@ def main(argv: list[str] | None = None) -> int:
                 f"Policy gate failed: {len(violating_findings)} finding(s) meet or exceed "
                 f"`{threshold.value}` ({summary}).\n"
             )
+            worst_case_count, worst_case_inputs = worst_case_summary(violating_findings)
+            if worst_case_count:
+                listed = ", ".join(worst_case_inputs)
+                sys.stderr.write(
+                    f"Note: {worst_case_count} of these are reported at their worst case because "
+                    f"{len(worst_case_inputs)} input(s) are only known after apply ({listed}); "
+                    "make them known at plan time or rerun after apply.\n"
+                )
 
     coverage_violations = evaluate_coverage_policy(result.analysis_coverage, coverage_policy)
     for violation in coverage_violations:
