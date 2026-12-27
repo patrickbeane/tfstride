@@ -66,6 +66,10 @@ Rules see these boundaries only through `RuleEvaluationContext.unknown_authoriza
 
 An unknown GCP member whose configuration expression resolves symbolically to in-plan `google_service_account` resources (`serviceAccount:${google_service_account.x.email}`) is treated as that service account, not as an arbitrary principal: it can never be public, domain-wide, or in a foreign project.
 
+### How worst-case findings are reported
+
+JSON and SARIF keep one finding per rule, so `--fail-on`, suppressions, and baselines stay keyed by rule ID. The Markdown report groups fail-closed findings that wait on the same unknown inputs and enter through the same trust boundary: the group names the inputs, explains once why they are reported, and lists the shared resources and evidence once, followed by a short entry per rule with its own targets, operations, and mitigation. A single fail-closed finding keeps its full entry. The summary counts findings reported at their worst case, and when the policy gate fails the CLI names the inputs to make known.
+
 ## Audit-telemetry disruption
 
 Introduced in 0.4.40, this Repudiation path family models how compromise of a currently public workload could disrupt future audit/security telemetry recording or export for an exact plan-local target:
