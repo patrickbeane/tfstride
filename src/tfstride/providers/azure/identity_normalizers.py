@@ -17,6 +17,7 @@ from tfstride.providers.azure.resource_utils import (
     known_string_list,
     value_is_unknown,
 )
+from tfstride.providers.coercion import attribute_unknown, block_attribute_unknown
 
 AZURE_PROVIDER = "azure"
 _USER_ASSIGNED_IDENTITY_TYPE = "UserAssigned"
@@ -29,14 +30,17 @@ def normalize_user_assigned_identity(resource: TerraformResource) -> NormalizedR
     client_id = known_string(values, resource.unknown_values, "client_id", uncertainties)
     tenant_id = known_string(values, resource.unknown_values, "tenant_id", uncertainties)
     identity_id = None if resource.unknown_values.get("id") is True else first_non_empty(values.get("id"))
+    placeholder = principal_id is None and attribute_unknown(resource.unknown_values, "principal_id")
     metadata: dict[Any, Any] = {
         AzureResourceMetadata.NAME: first_non_empty(values.get("name"), resource.name),
         AzureResourceMetadata.LOCATION: first_non_empty(values.get("location")),
         AzureResourceMetadata.IDENTITY_TYPE: _USER_ASSIGNED_IDENTITY_TYPE,
-        AzureResourceMetadata.PRINCIPAL_ID: principal_id,
+        AzureResourceMetadata.PRINCIPAL_ID: principal_id_placeholder(resource.address) if placeholder else principal_id,
         AzureResourceMetadata.CLIENT_ID: client_id,
         AzureResourceMetadata.TENANT_ID: tenant_id,
     }
+    if placeholder:
+        metadata[AzureResourceMetadata.PRINCIPAL_ID_PLACEHOLDER] = True
     if uncertainties:
         metadata[AzureResourceMetadata.MANAGED_IDENTITY_UNCERTAINTIES] = uncertainties
 
@@ -191,6 +195,16 @@ def normalize_role_assignment(resource: TerraformResource) -> NormalizedResource
     )
 
 
+def principal_id_placeholder(address: str, attribute: str = "principal_id") -> str:
+    """Stand-in for a principal id known only after apply: the Terraform reference to it.
+
+    Role assignments that reference the identity's principal id resolve to the same
+    reference symbolically, so the placeholder matches exactly those assignments and
+    no literal principal id.
+    """
+    return f"{address}.{attribute}"
+
+
 def managed_identity_metadata(resource: TerraformResource) -> dict[Any, Any]:
     identity = first_mapping(resource.values.get("identity"))
     identity_unknown = resource.unknown_values.get("identity")
@@ -203,6 +217,9 @@ def managed_identity_metadata(resource: TerraformResource) -> dict[Any, Any]:
 
     identity_type = known_block_string(identity, identity_unknown, "type", uncertainties, path="identity")
     principal_id = known_block_string(identity, identity_unknown, "principal_id", uncertainties, path="identity")
+    placeholder = (
+        principal_id is None and block_attribute_unknown(identity_unknown, "principal_id") and bool(identity_type)
+    )
     client_id = known_block_string(identity, identity_unknown, "client_id", uncertainties, path="identity")
     tenant_id = known_block_string(identity, identity_unknown, "tenant_id", uncertainties, path="identity")
     attached_identity_references = known_block_strings(
@@ -210,11 +227,15 @@ def managed_identity_metadata(resource: TerraformResource) -> dict[Any, Any]:
     )
     metadata: dict[Any, Any] = {
         AzureResourceMetadata.IDENTITY_TYPE: identity_type,
-        AzureResourceMetadata.PRINCIPAL_ID: principal_id,
+        AzureResourceMetadata.PRINCIPAL_ID: (
+            principal_id_placeholder(resource.address, "identity[0].principal_id") if placeholder else principal_id
+        ),
         AzureResourceMetadata.CLIENT_ID: client_id,
         AzureResourceMetadata.TENANT_ID: tenant_id,
         AzureResourceMetadata.ATTACHED_IDENTITY_REFERENCES: attached_identity_references,
     }
+    if placeholder:
+        metadata[AzureResourceMetadata.PRINCIPAL_ID_PLACEHOLDER] = True
     if uncertainties:
         metadata[AzureResourceMetadata.MANAGED_IDENTITY_UNCERTAINTIES] = uncertainties
     return metadata

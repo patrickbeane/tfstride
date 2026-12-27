@@ -328,6 +328,9 @@ class AzureResourceMetadata:
     ROLE_ASSIGNMENT_CONDITION = OptionalStringMetadataField("role_assignment_condition")
     ROLE_ASSIGNMENT_CONDITION_VERSION = OptionalStringMetadataField("role_assignment_condition_version")
     PRINCIPAL_ID = OptionalStringMetadataField("principal_id")
+    # Set when PRINCIPAL_ID holds the Terraform reference of a principal id that is
+    # only known after apply, rather than the id itself.
+    PRINCIPAL_ID_PLACEHOLDER = BoolMetadataField("principal_id_placeholder")
     PRINCIPAL_TYPE = OptionalStringMetadataField("principal_type")
     RESOLVED_MANAGED_IDENTITY_ADDRESS = OptionalStringMetadataField("resolved_managed_identity_address")
     RESOLVED_ATTACHED_IDENTITY_ADDRESSES = StringListMetadataField("resolved_attached_identity_addresses")

@@ -74,6 +74,53 @@ class AzureDiagnosticSettingUnknownInputTests(unittest.TestCase):
         self.assertIsNone(_unknown_inputs(finding))
         self.assertIn("azurerm_role_assignment.monitoring", finding.affected_resources)
 
+    def test_new_system_assigned_identity_keeps_the_established_path(self) -> None:
+        # First apply: the web app's principal id and the assignment's principal id are
+        # both only known after apply; the configuration reference names the web app.
+        payload = json.loads((FIXTURES_DIR / "azure" / FIXTURE).read_text(encoding="utf-8"))
+        resources = payload["planned_values"]["root_module"]["resources"]
+        by_address = {item["address"]: item for item in resources}
+        by_address["azurerm_linux_web_app.orders"]["values"]["identity"][0].pop("principal_id")
+        by_address["azurerm_role_assignment.monitoring"]["values"].pop("principal_id")
+        payload["resource_changes"] = [
+            {
+                "address": "azurerm_linux_web_app.orders",
+                "change": {"actions": ["create"], "after_unknown": {"identity": [{"principal_id": True}]}},
+            },
+            {
+                "address": "azurerm_role_assignment.monitoring",
+                "change": {"actions": ["create"], "after_unknown": {"principal_id": True}},
+            },
+        ]
+        references = [
+            "azurerm_linux_web_app.orders.identity[0].principal_id",
+            "azurerm_linux_web_app.orders.identity[0]",
+            "azurerm_linux_web_app.orders.identity",
+            "azurerm_linux_web_app.orders",
+        ]
+        payload["configuration"] = {
+            "root_module": {
+                "resources": [
+                    {
+                        "address": item["address"],
+                        "mode": "managed",
+                        "type": item["type"],
+                        "name": item["name"],
+                        **(
+                            {"expressions": {"principal_id": {"references": references}}}
+                            if item["address"] == "azurerm_role_assignment.monitoring"
+                            else {}
+                        ),
+                    }
+                    for item in resources
+                ]
+            }
+        }
+
+        (finding,) = findings_for(_analyze_payload(payload), RULE_ID)
+        self.assertIsNone(_unknown_inputs(finding))
+        self.assertIn("azurerm_role_assignment.monitoring", finding.affected_resources)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,6 +16,10 @@ class AzureIdentityFacts(AzureBaseFacts):
         return self.get(AzureResourceMetadata.PRINCIPAL_ID)
 
     @property
+    def principal_id_is_placeholder(self) -> bool:
+        return self.get(AzureResourceMetadata.PRINCIPAL_ID_PLACEHOLDER)
+
+    @property
     def principal_type(self) -> str | None:
         return self.get(AzureResourceMetadata.PRINCIPAL_TYPE)
 

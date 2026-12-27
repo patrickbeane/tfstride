@@ -116,9 +116,11 @@ class ResolveAzureSymbolicRelationshipsStage:
             )
             if principal is not None:
                 facts.set_resolved_managed_identity_address(principal.resource.address)
-                principal_id = azure_facts(principal.resource).principal_id
-                if principal_id is not None:
-                    facts.set(AzureResourceMetadata.PRINCIPAL_ID, principal_id)
+                principal_facts = azure_facts(principal.resource)
+                if principal_facts.principal_id is not None:
+                    facts.set(AzureResourceMetadata.PRINCIPAL_ID, principal_facts.principal_id)
+                    if principal_facts.principal_id_is_placeholder:
+                        facts.set(AzureResourceMetadata.PRINCIPAL_ID_PLACEHOLDER, True)
 
         if not facts.role_definition_id and not facts.resolved_role_definition_address:
             role_definition = _symbolic_target(

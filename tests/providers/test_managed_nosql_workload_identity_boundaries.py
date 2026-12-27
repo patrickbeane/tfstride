@@ -517,7 +517,9 @@ class ManagedNosqlWorkloadIdentityBoundaryTests(unittest.TestCase):
         workload_facts = azure_facts(workload)
         self.assertTrue(workload.public_access_configured)
         self.assertTrue(workload_facts.has_system_assigned_identity)
-        self.assertIsNone(workload_facts.principal_id)
+        # Only the exact Terraform reference stands in, so no literal principal can match it.
+        self.assertEqual(workload_facts.principal_id, "azurerm_linux_web_app.orders.identity[0].principal_id")
+        self.assertTrue(workload_facts.principal_id_is_placeholder)
         self.assertIn(
             "identity.principal_id is unknown after planning",
             workload_facts.managed_identity_uncertainties,

@@ -281,7 +281,9 @@ class AzureManagedIdentityNormalizerTests(unittest.TestCase):
         facts = azure_facts(identity)
 
         self.assertEqual(identity.identifier, "azurerm_user_assigned_identity.deploy")
-        self.assertIsNone(facts.principal_id)
+        # The principal id is only known after apply; its Terraform reference stands in.
+        self.assertEqual(facts.principal_id, "azurerm_user_assigned_identity.deploy.principal_id")
+        self.assertTrue(facts.principal_id_is_placeholder)
         self.assertIsNone(facts.client_id)
         self.assertIsNone(facts.tenant_id)
         self.assertEqual(
@@ -356,7 +358,8 @@ class AzureManagedIdentityNormalizerTests(unittest.TestCase):
                 "/subscriptions/example/resourceGroups/app/providers/Microsoft.ManagedIdentity/userAssignedIdentities/runtime",
             ],
         )
-        self.assertIsNone(facts.principal_id)
+        self.assertEqual(facts.principal_id, "azurerm_linux_virtual_machine.web.identity[0].principal_id")
+        self.assertTrue(facts.principal_id_is_placeholder)
         self.assertIsNone(facts.tenant_id)
         self.assertEqual(
             facts.managed_identity_uncertainties,

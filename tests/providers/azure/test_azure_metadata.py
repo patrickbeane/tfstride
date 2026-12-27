@@ -240,6 +240,7 @@ class AzureResourceMetadataTests(unittest.TestCase):
             "ROLE_ASSIGNMENT_CONDITION",
             "ROLE_ASSIGNMENT_CONDITION_VERSION",
             "PRINCIPAL_ID",
+            "PRINCIPAL_ID_PLACEHOLDER",
             "PRINCIPAL_TYPE",
             "RESOLVED_MANAGED_IDENTITY_ADDRESS",
             "RESOLVED_ATTACHED_IDENTITY_ADDRESSES",
