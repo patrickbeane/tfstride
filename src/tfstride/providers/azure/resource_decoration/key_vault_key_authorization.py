@@ -1050,3 +1050,33 @@ def _dedupe_dicts(
         if value not in result:
             result.append(value)
     return result
+
+
+def rbac_assignment_may_grant_key_operations(
+    assignment: NormalizedResource,
+    key: NormalizedResource,
+    context: AzureDecorationContext,
+    operations: frozenset[str],
+) -> bool:
+    """Whether an assignment with an unknown role or scope could still grant ``operations`` on ``key``.
+
+    Mirrors the RBAC grant model for one assignment: a scope known to be unrelated, or a
+    known role whose data actions match none of ``operations``, rules the grant out.
+    """
+    vault = context.index.resolve(
+        azure_facts(key).resolved_key_vault_address,
+        source=key,
+        resource_types={AzureResourceType.KEY_VAULT},
+    )
+    if vault is None or vault.resource_type != AzureResourceType.KEY_VAULT:
+        return False
+    scope = _assignment_scope(assignment, key, vault, context)
+    if scope.scope_type in {"unrelated", "invalid"}:
+        return False
+    role = _resolve_role(assignment, context, scope.arm_scope)
+    if role is None:
+        return False
+    if role.state not in {"modeled_subset", "resolved"}:
+        return True
+    matched = _operations_for_data_actions(_matched_data_actions(role.data_actions, role.not_data_actions))
+    return bool(operations & set(matched))

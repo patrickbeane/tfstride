@@ -39,6 +39,10 @@ from tfstride.providers.azure.app_service_storage_container_topology_disruption_
     AzureAppServiceStorageContainerTopologyDisruptionRuleDetectors,
 )
 from tfstride.providers.azure.app_service_storage_rules import AzureAppServiceStorageRuleDetectors
+from tfstride.providers.azure.app_service_unknown_grant_paths import (
+    APP_SERVICE_PATH_RULE_SPECS,
+    with_unknown_role_assignment_fallback,
+)
 from tfstride.providers.azure.audit_rules import AzureAuditRuleDetectors
 from tfstride.providers.azure.compute_rules import AzureComputeRuleDetectors
 from tfstride.providers.azure.container_registry_rules import AzureContainerRegistryRuleDetectors
@@ -436,6 +440,14 @@ def build_azure_rule_contribution(
         "azure-postgresql-firewall-broad-public-access": postgresql_detectors.detect_broad_firewall_access,
         "azure-postgresql-weak-tls-or-ssl": postgresql_detectors.detect_weak_tls_or_ssl,
         "azure-postgresql-geo-backup-disabled": postgresql_detectors.detect_geo_backup_disabled,
+    }
+    detectors_by_rule_id = {
+        rule_id: (
+            with_unknown_role_assignment_fallback(detector, APP_SERVICE_PATH_RULE_SPECS[rule_id], finding_factory)
+            if rule_id in APP_SERVICE_PATH_RULE_SPECS
+            else detector
+        )
+        for rule_id, detector in detectors_by_rule_id.items()
     }
     resolved_metadata_registry = metadata_registry if metadata_registry is not None else default_rule_registry()
     return build_rule_contribution(

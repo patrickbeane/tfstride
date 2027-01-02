@@ -206,7 +206,13 @@ def test_unknown_assignment_constraints_stay_uncertain(unknown: dict[str, object
     paths, uncertainties = _current(inventory)
     assert paths == []
     assert uncertainties
-    assert _findings(inventory) == []
+    findings = _findings(inventory)
+    if unknown.get("role_definition_name") is True:
+        # An unknown role is an unknown input: the public path fails closed at its worst case.
+        assert [finding.rule_id for finding in findings] == [_MUTATION]
+        assert any(item.key == "unknown_inputs" for item in findings[0].evidence)
+    else:
+        assert findings == []
 
 
 @pytest.mark.parametrize(
